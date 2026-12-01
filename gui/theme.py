@@ -261,6 +261,32 @@ def rgba(rgb: tuple[int, int, int], alpha: float) -> str:
     return f"rgba({rgb[0]}, {rgb[1]}, {rgb[2]}, {alpha:.3f})"
 
 
+def get_pill_colors(
+    palette_key: str = "slate",
+    theme_mode: str = "dark",
+    opacity: float = 1.0,
+    glass_mode: bool = False,
+) -> dict:
+    """Return normalized RGBA tuples for Cairo Liquid Glass sliding pill indicator."""
+    pal = PALETTES.get(palette_key, PALETTES["slate"])
+    base_mode = "light" if theme_mode == "light" else "dark"
+    c = pal[base_mode]
+    sr, sg, sb = c["secondary_container"]
+    alpha = min(1.0, max(0.55, float(opacity)) * (0.86 if glass_mode else 1.0))
+    if base_mode == "light":
+        rim = (1.0, 1.0, 1.0, 0.85 if glass_mode else 0.55)
+        shadow = (0.0, 0.0, 0.0, 0.12 if glass_mode else 0.08)
+    else:
+        rim = (1.0, 1.0, 1.0, 0.22 if glass_mode else 0.11)
+        shadow = (0.0, 0.0, 0.0, 0.36 if glass_mode else 0.24)
+    return {
+        "fill": (sr / 255.0, sg / 255.0, sb / 255.0, alpha),
+        "rim": rim,
+        "shadow": shadow,
+        "glass": glass_mode,
+    }
+
+
 def build_css(
     palette_key: str = "slate",
     theme_mode: str = "dark",
@@ -512,10 +538,10 @@ headerbar.md3-header {{
 }}
 
 .md3-segmented button:checked {{
-    background-color: {bg_sec};
+    background-color: transparent;
     color: {c['on_secondary_container']};
     font-weight: 600;
-    box-shadow: {checked_shadow};
+    box-shadow: none;
 }}
 
 /* M3E + Liquid Glass Top Navigation Pills */
@@ -551,10 +577,10 @@ headerbar.md3-header {{
 }}
 
 .md3-tabs button:checked {{
-    background-color: {bg_sec};
+    background-color: transparent;
     color: {c['on_secondary_container']};
     font-weight: 600;
-    box-shadow: {checked_shadow};
+    box-shadow: none;
 }}
 
 /* M3E Pill Chips */

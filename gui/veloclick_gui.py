@@ -32,7 +32,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
-from theme import PALETTES, build_css  # noqa: E402
+from theme import PALETTES, build_css, get_pill_colors  # noqa: E402
 from tray import TrayController  # noqa: E402
 
 CONFIG_DIR = os.path.expanduser("~/.config/veloclick")
@@ -517,26 +517,149 @@ def capture_evdev_key(
     return None
 
 
-def make_segmented(items: list[tuple[str, str]], initial_key: str, on_change, css_class: str = "md3-segmented"):
-    box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
-    box.add_css_class(css_class)
-    box.set_homogeneous(True)
+_ALL_SLIDERS: list["SlidingSegmented"] = []
+_CURRENT_PILL_COLORS = get_pill_colors()
 
-    buttons: dict[str, Gtk.ToggleButton] = {}
-    first_btn = None
-    for key, label in items:
-        btn = Gtk.ToggleButton(label=label)
-        btn.set_hexpand(True)
-        if first_btn is None:
-            first_btn = btn
-        else:
-            btn.set_group(first_btn)
-        if key == initial_key:
-            btn.set_active(True)
-        btn.connect("toggled", lambda b, k=key: on_change(k) if b.get_active() else None)
-        box.append(btn)
-        buttons[key] = btn
-    return box, buttons
+
+def _cairo_round_rect(cr, x: float, y: float, w: float, h: float, r: float):
+    r = max(0.0, min(r, w / 2.0, h / 2.0))
+    cr.new_sub_path()
+    cr.arc(x + w - r, y + r, r, -math.pi / 2.0, 0.0)
+    cr.arc(x + w - r, y + h - r, r, 0.0, math.pi / 2.0)
+    cr.arc(x + r, y + h - r, r, math.pi / 2.0, math.pi)
+    cr.arc(x + r, y + r, r, math.pi, 1.5 * math.pi)
+    cr.close_path()
+
+
+class SlidingSegmented(Gtk.Overlay):
+    """Liquid Glass + Material 3 Expressive segmented control with spring-animated sliding pill."""
+
+    def __init__(self, items: list[tuple[str, str]], initial_key: str, on_change, css_class: str = "md3-segmented"):
+        super().__init__()
+        self.add_css_class(css_class)
+        self.keys: list[str] = [k for k, _ in items]
+        self.buttons: dict[str, Gtk.ToggleButton] = {}
+        self._anim = None
+        self._pos = 0.0
+        self._vel = 0.0
+
+        self.canvas = Gtk.DrawingArea()
+        self.canvas.set_can_target(False)
+        self.canvas.set_hexpand(True)
+        self.canvas.set_vexpand(True)
+        self.canvas.set_draw_func(self._on_draw)
+        self.set_child(self.canvas)
+
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+        row.set_homogeneous(True)
+        first_btn = None
+        for idx, (key, label) in enumerate(items):
+            btn = Gtk.ToggleButton(label=label)
+            btn.set_hexpand(True)
+            if first_btn is None:
+                first_btn = btn
+            else:
+                btn.set_group(first_btn)
+            if key == initial_key:
+                btn.set_active(True)
+                self._pos = float(idx)
+            btn.connect("toggled", self._on_toggled, key, on_change)
+            row.append(btn)
+            self.buttons[key] = btn
+
+        self.add_overlay(row)
+        self.set_measure_overlay(row, True)
+        _ALL_SLIDERS.append(self)
+
+    def _visible_keys(self) -> list[str]:
+        return [k for k in self.keys if self.buttons[k].get_visible()]
+
+    def _on_toggled(self, btn, key: str, on_change):
+        if not btn.get_active():
+            return
+        vis = self._visible_keys()
+        if key in vis:
+            target_idx = float(vis.index(key))
+            self._animate_to(target_idx)
+        on_change(key)
+
+    def _animate_to(self, target: float):
+        if abs(target - self._pos) < 0.001:
+            self._pos = target
+            self.canvas.queue_draw()
+            return
+        if self._anim is not None:
+            self._anim.pause()
+        spring = Adw.SpringParams.new(0.76, 1.0, 380.0)
+        start = self._pos
+
+        def on_val(v):
+            self._vel = abs(v - self._pos)
+            self._pos = v
+            self.canvas.queue_draw()
+
+        target_cb = Adw.CallbackAnimationTarget.new(on_val)
+        self._anim = Adw.SpringAnimation.new(self, start, target, spring, target_cb)
+        self._anim.connect("done", lambda _a: setattr(self, "_vel", 0.0) or self.canvas.queue_draw())
+        self._anim.play()
+
+    def sync_position(self):
+        vis = self._visible_keys()
+        for idx, k in enumerate(vis):
+            if self.buttons[k].get_active():
+                self._pos = float(idx)
+                break
+        self.canvas.queue_draw()
+
+    def _on_draw(self, _area, cr, width: int, height: int):
+        vis = self._visible_keys()
+        n = len(vis)
+        if n <= 0 or width <= 2 or height <= 2:
+            return
+        slot_w = width / float(n)
+        pos = max(0.0, min(float(n - 1), self._pos))
+        # Subtle liquid stretch during spring travel
+        stretch = min(slot_w * 0.14, self._vel * slot_w * 1.4)
+        px = pos * slot_w - stretch * 0.5
+        pw = slot_w + stretch
+        px = max(0.5, min(width - pw - 0.5, px))
+        py = 0.5
+        ph = max(2.0, height - 1.5)
+        rad = ph / 2.0
+
+        cols = _CURRENT_PILL_COLORS
+        # Soft drop shadow
+        sr, sg, sb, sa = cols["shadow"]
+        cr.set_source_rgba(sr, sg, sb, sa)
+        _cairo_round_rect(cr, px, py + 1.5, pw, ph, rad)
+        cr.fill()
+
+        # Tonal / glass fill
+        fr, fg, fb, fa = cols["fill"]
+        cr.set_source_rgba(fr, fg, fb, fa)
+        _cairo_round_rect(cr, px, py, pw, ph, rad)
+        cr.fill()
+
+        # Top specular rim highlight (Liquid Glass sheen)
+        rr, rg, rb, ra = cols["rim"]
+        cr.set_source_rgba(rr, rg, rb, ra)
+        cr.set_line_width(1.0)
+        _cairo_round_rect(cr, px + 0.5, py + 0.5, pw - 1.0, ph - 1.0, max(1.0, rad - 0.5))
+        cr.stroke()
+
+
+def make_segmented(items: list[tuple[str, str]], initial_key: str, on_change, css_class: str = "md3-segmented"):
+    seg = SlidingSegmented(items, initial_key, on_change, css_class=css_class)
+    return seg, seg.buttons
+
+
+def wrap_revealer(child: Gtk.Widget, revealed: bool = False) -> Gtk.Revealer:
+    rev = Gtk.Revealer()
+    rev.set_transition_type(Gtk.RevealerTransitionType.SLIDE_DOWN)
+    rev.set_transition_duration(210)
+    rev.set_reveal_child(revealed)
+    rev.set_child(child)
+    return rev
 
 
 class M3EGroup(Gtk.Box):
@@ -626,8 +749,10 @@ class FastClickerWindow(Adw.ApplicationWindow):
         header.set_title_widget(self.header_title)
         root.append(header)
 
-        # Stack: main vs settings
-        self.stack = Adw.ViewStack()
+        # Animated Stack: main <-> settings
+        self.stack = Gtk.Stack()
+        self.stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
+        self.stack.set_transition_duration(260)
         self.stack.set_vexpand(True)
         root.append(self.stack)
 
@@ -798,10 +923,10 @@ class FastClickerWindow(Adw.ApplicationWindow):
         self.new_prof_row.append(save_ok)
         save_cancel = Gtk.Button(icon_name="window-close-symbolic")
         save_cancel.add_css_class("md3-icon-btn")
-        save_cancel.connect("clicked", lambda _b: self.new_prof_row.set_visible(False))
+        save_cancel.connect("clicked", lambda _b: self.new_prof_rev.set_reveal_child(False))
         self.new_prof_row.append(save_cancel)
-        self.new_prof_row.set_visible(False)
-        body.append(self.new_prof_row)
+        self.new_prof_rev = wrap_revealer(self.new_prof_row, revealed=False)
+        body.append(self.new_prof_rev)
 
         # 3. Mode navigation capsule
         tabs_box, self.action_type_buttons = make_segmented(
@@ -811,6 +936,14 @@ class FastClickerWindow(Adw.ApplicationWindow):
             css_class="md3-tabs",
         )
         body.append(tabs_box)
+
+        # Animated mode stack (Mouse / Keyboard / Macro)
+        self.mode_stack = Gtk.Stack()
+        self.mode_stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
+        self.mode_stack.set_transition_duration(230)
+        self.mode_stack.set_vhomogeneous(False)
+        self.mode_stack.set_interpolate_size(True)
+        body.append(self.mode_stack)
 
         # --- MOUSE M3E GROUP ---
         self.mouse_group = M3EGroup("Мышь")
@@ -881,8 +1014,9 @@ class FastClickerWindow(Adw.ApplicationWindow):
         self.pick_btn.set_hexpand(True)
         self.pick_btn.connect("clicked", self._on_pick_point)
         self.coords_row.append(self.pick_btn)
-        t_pos.append(self.coords_row)
-        body.append(self.mouse_group)
+        self.coords_rev = wrap_revealer(self.coords_row, revealed=False)
+        t_pos.append(self.coords_rev)
+        self.mode_stack.add_named(self.mouse_group, "mouse")
 
         # --- KEYBOARD M3E GROUP ---
         self.kbd_group = M3EGroup("Клавиатура")
@@ -949,7 +1083,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
         enter_row.append(lbl_ent)
         enter_row.append(self.spam_enter_sw)
         self.kbd_text_wrap.append(enter_row)
-        body.append(self.kbd_group)
+        self.mode_stack.add_named(self.kbd_group, "keyboard")
 
         # --- MACRO M3E GROUP ---
         self.macro_group = M3EGroup("Цепочка действий")
@@ -1014,7 +1148,8 @@ class FastClickerWindow(Adw.ApplicationWindow):
         btn_add_w.connect("clicked", self._on_add_macro_wait)
         add_m_row.append(btn_add_w)
         t_madd.append(add_m_row)
-        body.append(self.macro_group)
+        self.mode_stack.add_named(self.macro_group, "macro")
+        self.mode_stack.set_visible_child_name(self.cfg.get("action_type", "mouse"))
 
         # --- BACKGROUND WINDOW LOCK M3E GROUP ---
         self.win_lock_group = M3EGroup("Работа в фоне")
@@ -1043,7 +1178,8 @@ class FastClickerWindow(Adw.ApplicationWindow):
         refresh_win_btn.add_css_class("md3-chip")
         refresh_win_btn.connect("clicked", lambda _b: self._refresh_window_list())
         self.win_picker_row.append(refresh_win_btn)
-        t_wl.append(self.win_picker_row)
+        self.win_picker_rev = wrap_revealer(self.win_picker_row, revealed=False)
+        t_wl.append(self.win_picker_rev)
         body.append(self.win_lock_group)
 
         # --- INTERVAL M3E GROUP ---
@@ -1100,12 +1236,12 @@ class FastClickerWindow(Adw.ApplicationWindow):
         self._m3e_groups.append(dh_group)
 
         t_lim = dh_group.add_tile(Gtk.Orientation.VERTICAL, spacing=8)
-        seg_limit, self.limit_buttons = make_segmented(
+        self.limit_seg, self.limit_buttons = make_segmented(
             [("infinite", "Бесконечно"), ("seconds", "Секунды"), ("clicks", "Повторы")],
             self.cfg["limit_mode"],
             self._on_limit_mode_changed,
         )
-        t_lim.append(seg_limit)
+        t_lim.append(self.limit_seg)
 
         self.sec_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         lbl_sec = Gtk.Label(label="Остановить через (сек)", xalign=0)
@@ -1120,7 +1256,8 @@ class FastClickerWindow(Adw.ApplicationWindow):
         self.sec_spin.set_width_chars(6)
         self.sec_spin.connect("value-changed", self._on_setting_changed)
         self.sec_row.append(self.sec_spin)
-        t_lim.append(self.sec_row)
+        self.sec_rev = wrap_revealer(self.sec_row, revealed=False)
+        t_lim.append(self.sec_rev)
 
         self.cnt_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         lbl_cnt = Gtk.Label(label="Количество повторов", xalign=0)
@@ -1135,7 +1272,8 @@ class FastClickerWindow(Adw.ApplicationWindow):
         self.cnt_spin.set_width_chars(6)
         self.cnt_spin.connect("value-changed", self._on_setting_changed)
         self.cnt_row.append(self.cnt_spin)
-        t_lim.append(self.cnt_row)
+        self.cnt_rev = wrap_revealer(self.cnt_row, revealed=False)
+        t_lim.append(self.cnt_rev)
 
         t_hk = dh_group.add_tile(Gtk.Orientation.HORIZONTAL, spacing=12)
         lbl_hk = Gtk.Label(label="Горячая клавиша", xalign=0)
@@ -1431,17 +1569,24 @@ class FastClickerWindow(Adw.ApplicationWindow):
             Adw.ColorScheme.FORCE_LIGHT if mode == "light" else Adw.ColorScheme.FORCE_DARK
         )
 
+        global _CURRENT_PILL_COLORS
         scale = float(self.cfg.get("ui_scale", 1.0))
+        pal_key = self.cfg.get("palette", "slate")
+        op = float(self.cfg.get("window_opacity", 1.0))
+        glass = bool(self.cfg.get("glass_mode", False))
+        _CURRENT_PILL_COLORS = get_pill_colors(pal_key, mode, op, glass)
         css = build_css(
-            palette_key=self.cfg.get("palette", "slate"),
+            palette_key=pal_key,
             theme_mode=mode,
             scale=scale,
             radius=int(self.cfg.get("corner_radius", 22)),
             density=self.cfg.get("density", "normal"),
-            opacity=float(self.cfg.get("window_opacity", 1.0)),
-            glass_mode=bool(self.cfg.get("glass_mode", False)),
+            opacity=op,
+            glass_mode=glass,
         )
         self.app.update_css(css)
+        for sl in _ALL_SLIDERS:
+            sl.canvas.queue_draw()
 
         if resize_window:
             w = int(round(470 * scale))
@@ -1534,21 +1679,21 @@ class FastClickerWindow(Adw.ApplicationWindow):
         self.del_prof_btn.set_sensitive(len(profs) > 1 and active in profs)
 
     def _on_save_profile_prompt(self, _btn):
-        self.new_prof_row.set_visible(True)
+        self.new_prof_rev.set_reveal_child(True)
         self.new_prof_entry.set_text("")
         self.new_prof_entry.grab_focus()
 
     def _on_confirm_save_profile(self, *_args):
         name = self.new_prof_entry.get_text().strip()
         if not name:
-            self.new_prof_row.set_visible(False)
+            self.new_prof_rev.set_reveal_child(False)
             return
         self._sync_cfg_from_widgets()
         snap = {k: self.cfg[k] for k in PROFILE_KEYS if k in self.cfg}
         self.cfg.setdefault("profiles", {})[name] = snap
         self.cfg["active_profile"] = name
         save_config(self.cfg)
-        self.new_prof_row.set_visible(False)
+        self.new_prof_rev.set_reveal_child(False)
         self._rebuild_profile_chips()
         self.tray.refresh()
 
@@ -1665,22 +1810,21 @@ class FastClickerWindow(Adw.ApplicationWindow):
         is_middle = is_mouse and cur_btn in ("middle", "scroll-up", "scroll-down")
         is_scroll = is_mouse and cur_btn in ("scroll-up", "scroll-down")
 
-        self.mouse_group.set_visible(is_mouse)
+        if self.mode_stack.get_visible_child_name() != at:
+            self.mode_stack.set_visible_child_name(at)
+
         self.middle_action_tile.set_visible(is_middle)
         self.mouse_type_wrap.set_visible(is_mouse and not is_scroll)
-        self.coords_row.set_visible(is_mouse and self.cfg.get("pos_mode") == "fixed")
+        self.coords_rev.set_reveal_child(is_mouse and self.cfg.get("pos_mode") == "fixed")
 
-        self.kbd_group.set_visible(is_kbd)
         self.kbd_key_wrap.set_visible(is_kbd and not is_kbd_text)
         self.kbd_hold_sec_wrap.set_visible(is_kbd and km == "tap")
         self.kbd_text_wrap.set_visible(is_kbd_text)
 
-        self.macro_group.set_visible(is_macro)
-
         self.win_lock_group.set_visible(IS_HYPRLAND and (is_kbd or is_macro))
         wl_mode = self.cfg.get("win_lock_mode", "auto")
         self.win_lock_hint.set_visible(wl_mode == "auto")
-        self.win_picker_row.set_visible(wl_mode == "specific")
+        self.win_picker_rev.set_reveal_child(wl_mode == "specific")
         if IS_HYPRLAND and wl_mode == "specific" and not self._win_items:
             self._refresh_window_list()
 
@@ -1691,10 +1835,11 @@ class FastClickerWindow(Adw.ApplicationWindow):
         if is_kbd_hold and self.cfg["limit_mode"] == "clicks":
             self.cfg["limit_mode"] = "infinite"
             self.limit_buttons["infinite"].set_active(True)
+        self.limit_seg.sync_position()
 
         lm = self.cfg["limit_mode"]
-        self.sec_row.set_visible(lm == "seconds")
-        self.cnt_row.set_visible((not is_kbd_hold) and lm == "clicks")
+        self.sec_rev.set_reveal_child(lm == "seconds")
+        self.cnt_rev.set_reveal_child((not is_kbd_hold) and lm == "clicks")
 
         for g in self._m3e_groups:
             g.sync_corners()

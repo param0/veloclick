@@ -297,9 +297,61 @@ def interval_to_ms(value: float, unit: str) -> float:
     return value
 
 
+def build_default_profiles() -> tuple[str, dict]:
+    spam_w = tr("default_spam_word")
+    macro_def = [{"kind": "text", "text": spam_w, "enter": True}, {"kind": "wait", "sec": 0.5}]
+    p1 = tr("prof_fast_click")
+    p2 = tr("prof_fast_scroll")
+    p3 = tr("prof_text_spam")
+    p4 = tr("prof_auto_run")
+    profs = {
+        p1: {
+            "interval_value": 10.0, "interval_unit": "ms", "jitter_ms": 0.0,
+            "action_type": "mouse", "button": "left", "target_key_code": 57, "target_key_mod": 0,
+            "kbd_mode": "tap", "kbd_hold_sec": 0.0, "spam_text": spam_w, "spam_enter": True,
+            "double_click": False, "limit_mode": "infinite", "duration_sec": 10.0, "max_clicks": 500,
+            "pos_mode": "cursor", "pos_x": 960, "pos_y": 540,
+            "hotkey_code": 64, "hotkey_mod": 0, "trigger_mode": "toggle",
+            "macro_steps": macro_def,
+        },
+        p2: {
+            "interval_value": 15.0, "interval_unit": "ms", "jitter_ms": 0.0,
+            "action_type": "mouse", "button": "scroll-down", "target_key_code": 57, "target_key_mod": 0,
+            "kbd_mode": "tap", "kbd_hold_sec": 0.0, "spam_text": spam_w, "spam_enter": True,
+            "double_click": False, "limit_mode": "infinite", "duration_sec": 10.0, "max_clicks": 500,
+            "pos_mode": "cursor", "pos_x": 960, "pos_y": 540,
+            "hotkey_code": 65, "hotkey_mod": 0, "trigger_mode": "toggle",
+            "macro_steps": macro_def,
+        },
+        p3: {
+            "interval_value": 0.5, "interval_unit": "s", "jitter_ms": 0.0,
+            "action_type": "keyboard", "button": "left", "target_key_code": 57, "target_key_mod": 0,
+            "kbd_mode": "text", "kbd_hold_sec": 0.0, "spam_text": spam_w, "spam_enter": True,
+            "double_click": False, "limit_mode": "infinite", "duration_sec": 10.0, "max_clicks": 50,
+            "pos_mode": "cursor", "pos_x": 960, "pos_y": 540,
+            "hotkey_code": 66, "hotkey_mod": 0, "trigger_mode": "toggle",
+            "macro_steps": macro_def,
+        },
+        p4: {
+            "interval_value": 10.0, "interval_unit": "ms", "jitter_ms": 0.0,
+            "action_type": "keyboard", "button": "left", "target_key_code": 17, "target_key_mod": 0,
+            "kbd_mode": "hold", "kbd_hold_sec": 0.0, "spam_text": spam_w, "spam_enter": True,
+            "double_click": False, "limit_mode": "infinite", "duration_sec": 10.0, "max_clicks": 500,
+            "pos_mode": "cursor", "pos_x": 960, "pos_y": 540,
+            "hotkey_code": 67, "hotkey_mod": 0, "trigger_mode": "toggle",
+            "macro_steps": macro_def,
+        },
+    }
+    return p1, profs
+
+
 def load_config() -> dict:
+    set_language("auto")
     cfg = dict(DEFAULT_CONFIG)
-    cfg["profiles"] = {k: dict(v) for k, v in DEFAULT_PROFILES.items()}
+    first_name, def_profs = build_default_profiles()
+    cfg["active_profile"] = first_name
+    cfg["spam_text"] = tr("default_spam_word")
+    cfg["profiles"] = def_profs
     path = CONFIG_PATH if os.path.isfile(CONFIG_PATH) else (LEGACY_CONFIG_PATH if os.path.isfile(LEGACY_CONFIG_PATH) else None)
     if path:
         try:
@@ -1521,12 +1573,21 @@ class FastClickerWindow(Adw.ApplicationWindow):
             tile.append(sw)
         body.append(beh_grp)
 
-        quit_btn = Gtk.Button(label=tr("btn_quit_all"))
-        quit_btn.add_css_class("md3-primary-btn")
-        quit_btn.add_css_class("stop")
-        quit_btn.set_margin_top(6)
-        quit_btn.connect("clicked", lambda _b: self.quit_completely())
-        body.append(quit_btn)
+        btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        btn_row.set_homogeneous(True)
+        btn_row.set_margin_top(6)
+
+        restart_btn = Gtk.Button(label=tr("btn_restart_app"))
+        restart_btn.add_css_class("md3-tonal-btn")
+        restart_btn.connect("clicked", lambda _b: self.restart_completely())
+        btn_row.append(restart_btn)
+
+        reset_all_btn = Gtk.Button(label=tr("btn_reset_all"))
+        reset_all_btn.add_css_class("md3-primary-btn")
+        reset_all_btn.add_css_class("stop")
+        reset_all_btn.connect("clicked", lambda _b: self.reset_all_settings())
+        btn_row.append(reset_all_btn)
+        body.append(btn_row)
 
         return scroll
 
@@ -1919,27 +1980,15 @@ class FastClickerWindow(Adw.ApplicationWindow):
                 self.cps_badge.set_label(f"{60000.0 / ms:.1f} {tr('per_min')}")
 
     def _animate_fade_in(self, widget: Gtk.Widget):
-        for attr in ("_tab_fade_anim", "_tab_lift_anim"):
-            old = getattr(self, attr, None)
-            if old is not None:
-                old.pause()
-
-        # Material 3 Expressive Fade-Through + Lift (10px upward glide + smooth opacity)
+        old = getattr(self, "_tab_fade_anim", None)
+        if old is not None:
+            old.pause()
         widget.set_opacity(0.0)
-        widget.set_margin_top(10)
-
         fade_tgt = Adw.PropertyAnimationTarget.new(widget, "opacity")
-        fade_anim = Adw.TimedAnimation.new(widget, 0.0, 1.0, 210, fade_tgt)
+        fade_anim = Adw.TimedAnimation.new(widget, 0.0, 1.0, 175, fade_tgt)
         fade_anim.set_easing(Adw.Easing.EASE_OUT_CUBIC)
         self._tab_fade_anim = fade_anim
         fade_anim.play()
-
-        spring = Adw.SpringParams.new(0.92, 1.0, 320.0)
-        lift_tgt = Adw.CallbackAnimationTarget.new(lambda v: widget.set_margin_top(max(0, int(round(v)))))
-        lift_anim = Adw.SpringAnimation.new(widget, 10.0, 0.0, spring, lift_tgt)
-        lift_anim.connect("done", lambda _a: widget.set_margin_top(0))
-        self._tab_lift_anim = lift_anim
-        lift_anim.play()
 
     def _update_visibility(self):
         at = self.cfg.get("action_type", "mouse")
@@ -2249,6 +2298,15 @@ class FastClickerWindow(Adw.ApplicationWindow):
         else:
             self.present()
         self.tray.refresh()
+
+    def reset_all_settings(self):
+        for p in (CONFIG_PATH, LEGACY_CONFIG_PATH):
+            try:
+                if os.path.isfile(p):
+                    os.remove(p)
+            except OSError:
+                pass
+        self.restart_completely()
 
     def restart_completely(self):
         self._force_quit = True

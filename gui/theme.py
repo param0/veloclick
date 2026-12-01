@@ -327,15 +327,15 @@ def build_css(
     if base_mode == "light":
         hover_overlay = "rgba(0, 0, 0, 0.05)"
         glass_border = "1px solid rgba(255, 255, 255, 0.72)" if glass_mode else "1px solid transparent"
-        glass_shadow = "0 4px 16px rgba(0, 0, 0, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.9)" if glass_mode else "none"
-        checked_shadow = "0 2px 8px rgba(0, 0, 0, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.75)"
-        press_shadow = "0 1px 3px rgba(0, 0, 0, 0.14)"
+        glass_shadow = "inset 0 1px 0 rgba(255, 255, 255, 0.9)" if glass_mode else "none"
+        checked_shadow = "0 2px 6px rgba(0, 0, 0, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.75)"
+        press_shadow = "0 1px 2px rgba(0, 0, 0, 0.12)"
     else:
         hover_overlay = "rgba(255, 255, 255, 0.07)"
         glass_border = "1px solid rgba(255, 255, 255, 0.09)" if glass_mode else "1px solid transparent"
-        glass_shadow = "0 6px 20px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.11)" if glass_mode else "none"
-        checked_shadow = "0 3px 10px rgba(0, 0, 0, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.14)"
-        press_shadow = "0 1px 4px rgba(0, 0, 0, 0.40)"
+        glass_shadow = "inset 0 1px 0 rgba(255, 255, 255, 0.10)" if glass_mode else "none"
+        checked_shadow = "0 2px 6px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.14)"
+        press_shadow = "0 1px 3px rgba(0, 0, 0, 0.35)"
 
     def px(val: float) -> int:
         return max(1, int(round(val * s)))
@@ -504,6 +504,14 @@ headerbar.md3-header {{
     background-color: {bg_sec};
     border-radius: 999px;
     padding: {px(4)}px {px(11)}px;
+}}
+
+/* GPU-accelerated Liquid Glass sliding pill indicator */
+.m3e-pill-indicator {{
+    background-color: {bg_sec};
+    border: {glass_border};
+    box-shadow: {checked_shadow};
+    border-radius: 999px;
 }}
 
 /* M3E + Liquid Glass Segmented Control */

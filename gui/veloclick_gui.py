@@ -15,6 +15,7 @@ import os
 import select
 import shutil
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -398,12 +399,36 @@ def get_cursor_pos() -> tuple[int, int] | None:
     return None
 
 
+def _hypr_ipc(cmd: str) -> str:
+    sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+    xdg = os.environ.get("XDG_RUNTIME_DIR")
+    if not sig or not xdg:
+        return ""
+    sock_path = os.path.join(xdg, "hypr", sig, ".socket.sock")
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(0.3)
+            s.connect(sock_path)
+            s.sendall(cmd.encode("utf-8"))
+            chunks = []
+            while True:
+                data = s.recv(8192)
+                if not data:
+                    break
+                chunks.append(data)
+            return b"".join(chunks).decode("utf-8", errors="replace")
+    except Exception:
+        return ""
+
+
 def get_hypr_windows() -> list[tuple[str, str]]:
     if not IS_HYPRLAND:
         return []
     res = []
     try:
-        out = subprocess.check_output(["hyprctl", "clients", "-j"], text=True, timeout=1.5)
+        out = _hypr_ipc("j/clients")
+        if not out:
+            return []
         for c in json.loads(out):
             addr = c.get("address", "")
             cls = c.get("class", "") or "window"
@@ -698,15 +723,22 @@ class M3EGroup(Gtk.Box):
 
     def sync_corners(self):
         visible = [t for t in self.tiles if t.get_visible()]
+        n = len(visible)
         for t in self.tiles:
-            t.remove_css_class("first")
-            t.remove_css_class("last")
-            t.remove_css_class("single")
-        if len(visible) == 1:
-            visible[0].add_css_class("single")
-        elif len(visible) > 1:
-            visible[0].add_css_class("first")
-            visible[-1].add_css_class("last")
+            want = None
+            if n == 1 and t is visible[0]:
+                want = "single"
+            elif n > 1:
+                if t is visible[0]:
+                    want = "first"
+                elif t is visible[-1]:
+                    want = "last"
+            for cls in ("first", "last", "single"):
+                has = t.has_css_class(cls)
+                if cls == want and not has:
+                    t.add_css_class(cls)
+                elif cls != want and has:
+                    t.remove_css_class(cls)
 
 
 def make_sep() -> Gtk.Box:
@@ -956,9 +988,9 @@ class FastClickerWindow(Adw.ApplicationWindow):
         # Animated mode stack (Mouse / Keyboard / Macro)
         self.mode_stack = Gtk.Stack()
         self.mode_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
-        self.mode_stack.set_transition_duration(190)
+        self.mode_stack.set_transition_duration(180)
         self.mode_stack.set_vhomogeneous(False)
-        self.mode_stack.set_interpolate_size(True)
+        self.mode_stack.set_interpolate_size(False)
         body.append(self.mode_stack)
 
         # --- MOUSE M3E GROUP ---

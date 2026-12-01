@@ -1901,13 +1901,14 @@ class FastClickerWindow(Adw.ApplicationWindow):
         if self.mode_stack.get_visible_child_name() != at:
             self.mode_stack.set_visible_child_name(at)
 
-        self.middle_action_tile.set_visible(is_middle)
-        self.mouse_type_wrap.set_visible(is_mouse and not is_scroll)
-        self.coords_rev.set_reveal_child(is_mouse and self.cfg.get("pos_mode") == "fixed")
+        # Keep each tab's internal tiles independent of active tab so crossfade never collapses the outgoing tab
+        self.middle_action_tile.set_visible(cur_btn in ("middle", "scroll-up", "scroll-down"))
+        self.mouse_type_wrap.set_visible(cur_btn not in ("scroll-up", "scroll-down"))
+        self.coords_rev.set_reveal_child(self.cfg.get("pos_mode") == "fixed")
 
-        self.kbd_key_wrap.set_visible(is_kbd and not is_kbd_text)
-        self.kbd_hold_sec_wrap.set_visible(is_kbd and km == "tap")
-        self.kbd_text_wrap.set_visible(is_kbd_text)
+        self.kbd_key_wrap.set_visible(km != "text")
+        self.kbd_hold_sec_wrap.set_visible(km == "tap")
+        self.kbd_text_wrap.set_visible(km == "text")
 
         self.win_lock_group.set_visible(IS_HYPRLAND and (is_kbd or is_macro))
         wl_mode = self.cfg.get("win_lock_mode", "auto")

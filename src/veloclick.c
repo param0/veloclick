@@ -513,7 +513,7 @@ static void *hotkey_listener_thread(void *arg) {
                 }
 
                 if (ev.code == (uint16_t)cfg->hotkey) {
-                    bool mods_ok = (cfg->mod_mask == 0) || ((held_mods & cfg->mod_mask) == cfg->mod_mask);
+                    bool mods_ok = (held_mods == cfg->mod_mask);
                     if (cfg->mode == MODE_TOGGLE) {
                         if (ev.value == 1 && mods_ok) {
                             bool prev = atomic_load(&g_clicking);

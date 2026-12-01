@@ -32,6 +32,7 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
+from i18n import LANGUAGES, set_language, tr  # noqa: E402
 from theme import PALETTES, build_css, get_pill_colors  # noqa: E402
 from tray import TrayController  # noqa: E402
 
@@ -202,6 +203,7 @@ DEFAULT_CONFIG = {
     "window_opacity": 1.0,
     "glass_mode": False,
     # Behavior
+    "language": "auto",
     "global_hotkey": False,
     "close_to_tray": True,
     "auto_arm": True,
@@ -713,6 +715,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
         super().__init__(application=app, title="VeloClick")
         self.app = app
         self.cfg = load_config()
+        set_language(self.cfg.get("language", "auto"))
         self.proc: subprocess.Popen | None = None
         self.reader_thread: threading.Thread | None = None
         self.capture_stop: threading.Event | None = None
@@ -740,13 +743,13 @@ class FastClickerWindow(Adw.ApplicationWindow):
 
         self.nav_btn = Gtk.Button(icon_name="emblem-system-symbolic")
         self.nav_btn.add_css_class("md3-icon-btn")
-        self.nav_btn.set_tooltip_text("Оформление и настройки")
+        self.nav_btn.set_tooltip_text(tr("settings_tip"))
         self.nav_btn.connect("clicked", self._on_toggle_settings_page)
         header.pack_start(self.nav_btn)
 
         self.tray_hide_btn = Gtk.Button(icon_name="window-minimize-symbolic")
         self.tray_hide_btn.add_css_class("md3-icon-btn")
-        self.tray_hide_btn.set_tooltip_text("Свернуть в трей")
+        self.tray_hide_btn.set_tooltip_text(tr("minimize_tray_tip"))
         self.tray_hide_btn.connect("clicked", lambda _b: self.hide_to_tray())
         header.pack_end(self.tray_hide_btn)
 
@@ -919,11 +922,11 @@ class FastClickerWindow(Adw.ApplicationWindow):
         self.new_prof_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.new_prof_entry = Gtk.Entry()
         self.new_prof_entry.add_css_class("md3-entry")
-        self.new_prof_entry.set_placeholder_text("Название профиля...")
+        self.new_prof_entry.set_placeholder_text(tr("profile_placeholder"))
         self.new_prof_entry.set_hexpand(True)
         self.new_prof_entry.connect("activate", self._on_confirm_save_profile)
         self.new_prof_row.append(self.new_prof_entry)
-        save_ok = Gtk.Button(label="Сохранить")
+        save_ok = Gtk.Button(label=tr("save"))
         save_ok.add_css_class("md3-tonal-btn")
         save_ok.connect("clicked", self._on_confirm_save_profile)
         self.new_prof_row.append(save_ok)
@@ -936,7 +939,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
 
         # 3. Mode navigation capsule
         tabs_box, self.action_type_buttons = make_segmented(
-            [("mouse", "Мышь"), ("keyboard", "Клавиатура"), ("macro", "Макрос")],
+            [("mouse", tr("tab_mouse")), ("keyboard", tr("tab_keyboard")), ("macro", tr("tab_macro"))],
             self.cfg.get("action_type", "mouse"),
             self._on_action_type_changed,
             css_class="md3-tabs",
@@ -952,14 +955,14 @@ class FastClickerWindow(Adw.ApplicationWindow):
         body.append(self.mode_stack)
 
         # --- MOUSE M3E GROUP ---
-        self.mouse_group = M3EGroup("Мышь")
+        self.mouse_group = M3EGroup(tr("grp_mouse"))
         self._m3e_groups.append(self.mouse_group)
 
         t_mbtn = self.mouse_group.add_tile(Gtk.Orientation.VERTICAL, spacing=6)
         cur_btn = self.cfg.get("button", "left")
         main_btn = "middle" if cur_btn in ("middle", "scroll-up", "scroll-down") else cur_btn
         seg_mbtn, self.mouse_main_buttons = make_segmented(
-            [("left", "Левая"), ("right", "Правая"), ("middle", "Средняя")],
+            [("left", tr("btn_left")), ("right", tr("btn_right")), ("middle", tr("btn_middle"))],
             main_btn,
             self._on_main_mouse_button_changed,
         )
@@ -967,24 +970,24 @@ class FastClickerWindow(Adw.ApplicationWindow):
 
         # Shown ONLY when Middle mouse button is selected
         self.middle_action_tile = self.mouse_group.add_tile(Gtk.Orientation.VERTICAL, spacing=6)
-        mid_lbl = Gtk.Label(label="Действие средней кнопки / колеса", xalign=0)
+        mid_lbl = Gtk.Label(label=tr("middle_action"), xalign=0)
         mid_lbl.add_css_class("md3-field-hint")
         self.middle_action_tile.append(mid_lbl)
         mid_init = cur_btn if cur_btn in ("middle", "scroll-up", "scroll-down") else "middle"
         seg_mid, self.middle_mode_buttons = make_segmented(
-            [("middle", "Клик СКМ"), ("scroll-up", "Колесо ↑"), ("scroll-down", "Колесо ↓")],
+            [("middle", tr("mid_click")), ("scroll-up", tr("scroll_up")), ("scroll-down", tr("scroll_down"))],
             mid_init,
             self._on_middle_mode_changed,
         )
         self.middle_action_tile.append(seg_mid)
 
         self.mouse_type_wrap = self.mouse_group.add_tile(Gtk.Orientation.HORIZONTAL, spacing=12)
-        lbl_type = Gtk.Label(label="Тип клика", xalign=0)
+        lbl_type = Gtk.Label(label=tr("click_type"), xalign=0)
         lbl_type.add_css_class("md3-field-label")
         lbl_type.set_hexpand(True)
         self.mouse_type_wrap.append(lbl_type)
         seg_type, self.click_type_buttons = make_segmented(
-            [("single", "Одиночный"), ("double", "Двойной")],
+            [("single", tr("single")), ("double", tr("double"))],
             "double" if self.cfg["double_click"] else "single",
             self._on_click_type_changed,
         )
@@ -993,7 +996,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
 
         t_pos = self.mouse_group.add_tile(Gtk.Orientation.VERTICAL, spacing=8)
         seg_pos, self.pos_mode_buttons = make_segmented(
-            [("cursor", "Под курсором"), ("fixed", "В одну точку")],
+            [("cursor", tr("pos_cursor")), ("fixed", tr("pos_fixed"))],
             self.cfg["pos_mode"],
             self._on_pos_mode_changed,
         )
@@ -1015,7 +1018,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
                 self.x_spin = sp
             else:
                 self.y_spin = sp
-        self.pick_btn = Gtk.Button(label="Указать")
+        self.pick_btn = Gtk.Button(label=tr("pick_point"))
         self.pick_btn.add_css_class("md3-tonal-btn")
         self.pick_btn.set_hexpand(True)
         self.pick_btn.connect("clicked", self._on_pick_point)
@@ -1025,19 +1028,19 @@ class FastClickerWindow(Adw.ApplicationWindow):
         self.mode_stack.add_named(self.mouse_group, "mouse")
 
         # --- KEYBOARD M3E GROUP ---
-        self.kbd_group = M3EGroup("Клавиатура")
+        self.kbd_group = M3EGroup(tr("grp_keyboard"))
         self._m3e_groups.append(self.kbd_group)
 
         t_km = self.kbd_group.add_tile(Gtk.Orientation.VERTICAL, spacing=6)
         seg_kmode, self.kbd_mode_buttons = make_segmented(
-            [("tap", "Нажимать"), ("hold", "Зажать"), ("text", "Текст / Спам")],
+            [("tap", tr("kbd_tap")), ("hold", tr("kbd_hold")), ("text", tr("kbd_text"))],
             self.cfg.get("kbd_mode", "tap"),
             self._on_kbd_mode_changed,
         )
         t_km.append(seg_kmode)
 
         self.kbd_key_wrap = self.kbd_group.add_tile(Gtk.Orientation.HORIZONTAL, spacing=12)
-        lbl_tkey = Gtk.Label(label="Клавиша или комбинация", xalign=0)
+        lbl_tkey = Gtk.Label(label=tr("key_or_combo"), xalign=0)
         lbl_tkey.add_css_class("md3-field-label")
         lbl_tkey.set_hexpand(True)
         self.kbd_key_wrap.append(lbl_tkey)
@@ -1053,9 +1056,9 @@ class FastClickerWindow(Adw.ApplicationWindow):
         self.kbd_hold_sec_wrap = self.kbd_group.add_tile(Gtk.Orientation.HORIZONTAL, spacing=12)
         hsec_lbl_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
         hsec_lbl_box.set_hexpand(True)
-        l1 = Gtk.Label(label="Удержание клавиши (сек)", xalign=0)
+        l1 = Gtk.Label(label=tr("hold_sec_label"), xalign=0)
         l1.add_css_class("md3-field-label")
-        l2 = Gtk.Label(label="0 = моментальное нажатие", xalign=0)
+        l2 = Gtk.Label(label=tr("hold_sec_hint"), xalign=0)
         l2.add_css_class("md3-field-hint")
         hsec_lbl_box.append(l1)
         hsec_lbl_box.append(l2)
@@ -1072,13 +1075,13 @@ class FastClickerWindow(Adw.ApplicationWindow):
         self.kbd_text_wrap = self.kbd_group.add_tile(Gtk.Orientation.VERTICAL, spacing=8)
         self.spam_entry = Gtk.Entry()
         self.spam_entry.add_css_class("md3-entry")
-        self.spam_entry.set_placeholder_text("Текст для отправки (например: да)")
+        self.spam_entry.set_placeholder_text(tr("spam_placeholder"))
         self.spam_entry.set_text(self.cfg.get("spam_text", "да"))
         self.spam_entry.connect("changed", self._on_setting_changed)
         self.kbd_text_wrap.append(self.spam_entry)
 
         enter_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-        lbl_ent = Gtk.Label(label="Нажимать Enter после текста", xalign=0)
+        lbl_ent = Gtk.Label(label=tr("spam_enter"), xalign=0)
         lbl_ent.add_css_class("md3-field-label")
         lbl_ent.set_hexpand(True)
         self.spam_enter_sw = Gtk.Switch()
@@ -1092,7 +1095,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
         self.mode_stack.add_named(self.kbd_group, "keyboard")
 
         # --- MACRO M3E GROUP ---
-        self.macro_group = M3EGroup("Цепочка действий")
+        self.macro_group = M3EGroup(tr("grp_macro"))
         self._m3e_groups.append(self.macro_group)
 
         t_mlist = self.macro_group.add_tile(Gtk.Orientation.VERTICAL, spacing=6)
@@ -1106,7 +1109,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
         self.macro_key_pick_btn.add_css_class("md3-mono")
         self.macro_key_pick_btn.connect("clicked", self._on_pick_macro_key)
         add_k_row.append(self.macro_key_pick_btn)
-        lbl_mh = Gtk.Label(label="сек:")
+        lbl_mh = Gtk.Label(label=tr("sec_colon"))
         lbl_mh.add_css_class("md3-field-hint")
         add_k_row.append(lbl_mh)
         self.macro_hold_spin = Gtk.SpinButton(
@@ -1116,7 +1119,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
         self.macro_hold_spin.add_css_class("md3-spin")
         self.macro_hold_spin.set_width_chars(5)
         add_k_row.append(self.macro_hold_spin)
-        btn_add_k = Gtk.Button(label="+ Клавиша")
+        btn_add_k = Gtk.Button(label=tr("add_key"))
         btn_add_k.add_css_class("md3-tonal-btn")
         btn_add_k.set_hexpand(True)
         btn_add_k.connect("clicked", self._on_add_macro_key)
@@ -1126,17 +1129,17 @@ class FastClickerWindow(Adw.ApplicationWindow):
         add_t_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.macro_text_entry = Gtk.Entry()
         self.macro_text_entry.add_css_class("md3-entry")
-        self.macro_text_entry.set_placeholder_text("Текст (напр. да)")
+        self.macro_text_entry.set_placeholder_text(tr("macro_text_ph"))
         self.macro_text_entry.set_hexpand(True)
         add_t_row.append(self.macro_text_entry)
-        btn_add_t = Gtk.Button(label="+ Текст+Enter")
+        btn_add_t = Gtk.Button(label=tr("add_text_enter"))
         btn_add_t.add_css_class("md3-tonal-btn")
         btn_add_t.connect("clicked", lambda _b: self._on_add_macro_text(True))
         add_t_row.append(btn_add_t)
         t_madd.append(add_t_row)
 
         add_m_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        for lbl, mbtn in [("+ ЛКМ", "left"), ("+ ПКМ", "right"), ("+ Скролл", "scroll-down")]:
+        for lbl, mbtn in [(tr("add_lmb"), "left"), (tr("add_rmb"), "right"), (tr("add_scroll"), "scroll-down")]:
             b = Gtk.Button(label=lbl)
             b.add_css_class("md3-chip")
             b.connect("clicked", lambda _b, mb=mbtn: self._on_add_macro_mouse(mb))
@@ -1148,7 +1151,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
         self.macro_wait_spin.add_css_class("md3-spin")
         self.macro_wait_spin.set_width_chars(5)
         add_m_row.append(self.macro_wait_spin)
-        btn_add_w = Gtk.Button(label="+ Пауза")
+        btn_add_w = Gtk.Button(label=tr("add_wait"))
         btn_add_w.add_css_class("md3-chip")
         btn_add_w.set_hexpand(True)
         btn_add_w.connect("clicked", self._on_add_macro_wait)
@@ -1158,25 +1161,22 @@ class FastClickerWindow(Adw.ApplicationWindow):
         self.mode_stack.set_visible_child_name(self.cfg.get("action_type", "mouse"))
 
         # --- BACKGROUND WINDOW LOCK M3E GROUP ---
-        self.win_lock_group = M3EGroup("Работа в фоне")
+        self.win_lock_group = M3EGroup(tr("grp_bg_win"))
         self._m3e_groups.append(self.win_lock_group)
         t_wl = self.win_lock_group.add_tile(Gtk.Orientation.VERTICAL, spacing=6)
         seg_wl, self.win_lock_buttons = make_segmented(
-            [("off", "Активное"), ("auto", "По хоткею"), ("specific", "Выбрать окно")],
+            [("off", tr("wl_off")), ("auto", tr("wl_auto")), ("specific", tr("wl_specific"))],
             self.cfg.get("win_lock_mode", "auto"),
             self._on_win_lock_mode_changed,
         )
         t_wl.append(seg_wl)
-        self.win_lock_hint = Gtk.Label(
-            label="Нажмите хоткей в нужном окне — оно закрепится в фоне, пока вы работаете в другом",
-            xalign=0, wrap=True,
-        )
+        self.win_lock_hint = Gtk.Label(label=tr("wl_hint"), xalign=0, wrap=True)
         self.win_lock_hint.add_css_class("md3-field-hint")
         t_wl.append(self.win_lock_hint)
 
         self.win_picker_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self._win_items: list[tuple[str, str]] = []
-        self.win_dropdown = Gtk.DropDown.new_from_strings(["Нажмите ↻ для списка окон"])
+        self.win_dropdown = Gtk.DropDown.new_from_strings([tr("wl_refresh_ph")])
         self.win_dropdown.set_hexpand(True)
         self.win_dropdown.connect("notify::selected", self._on_win_dropdown_changed)
         self.win_picker_row.append(self.win_dropdown)
@@ -1189,13 +1189,13 @@ class FastClickerWindow(Adw.ApplicationWindow):
         body.append(self.win_lock_group)
 
         # --- INTERVAL M3E GROUP ---
-        self.speed_group = M3EGroup("Интервал")
+        self.speed_group = M3EGroup(tr("grp_interval"))
         self._m3e_groups.append(self.speed_group)
 
         t_int = self.speed_group.add_tile(Gtk.Orientation.VERTICAL, spacing=8)
         unit_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.unit_seg, self.unit_buttons = make_segmented(
-            [("ms", "мс"), ("s", "сек"), ("min", "мин")],
+            [("ms", tr("unit_ms")), ("s", tr("unit_s")), ("min", tr("unit_min"))],
             self.cfg.get("interval_unit", "ms"),
             self._on_unit_changed,
         )
@@ -1223,7 +1223,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
         t_int.append(self.preset_chips_row)
 
         self.jitter_wrap = self.speed_group.add_tile(Gtk.Orientation.HORIZONTAL, spacing=12)
-        lbl_jit = Gtk.Label(label="Случайный разброс (±мс)", xalign=0)
+        lbl_jit = Gtk.Label(label=tr("jitter_label"), xalign=0)
         lbl_jit.add_css_class("md3-field-label")
         lbl_jit.set_hexpand(True)
         self.jitter_wrap.append(lbl_jit)
@@ -1238,19 +1238,19 @@ class FastClickerWindow(Adw.ApplicationWindow):
         body.append(self.speed_group)
 
         # --- DURATION & HOTKEY M3E GROUP ---
-        dh_group = M3EGroup("Длительность и запуск")
+        dh_group = M3EGroup(tr("grp_dur_hk"))
         self._m3e_groups.append(dh_group)
 
         t_lim = dh_group.add_tile(Gtk.Orientation.VERTICAL, spacing=8)
         self.limit_seg, self.limit_buttons = make_segmented(
-            [("infinite", "Бесконечно"), ("seconds", "Секунды"), ("clicks", "Повторы")],
+            [("infinite", tr("lim_inf")), ("seconds", tr("lim_sec")), ("clicks", tr("lim_cnt"))],
             self.cfg["limit_mode"],
             self._on_limit_mode_changed,
         )
         t_lim.append(self.limit_seg)
 
         self.sec_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-        lbl_sec = Gtk.Label(label="Остановить через (сек)", xalign=0)
+        lbl_sec = Gtk.Label(label=tr("stop_after_sec"), xalign=0)
         lbl_sec.add_css_class("md3-field-label")
         lbl_sec.set_hexpand(True)
         self.sec_row.append(lbl_sec)
@@ -1266,7 +1266,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
         t_lim.append(self.sec_rev)
 
         self.cnt_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-        lbl_cnt = Gtk.Label(label="Количество повторов", xalign=0)
+        lbl_cnt = Gtk.Label(label=tr("repeat_count"), xalign=0)
         lbl_cnt.add_css_class("md3-field-label")
         lbl_cnt.set_hexpand(True)
         self.cnt_row.append(lbl_cnt)
@@ -1282,7 +1282,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
         t_lim.append(self.cnt_rev)
 
         t_hk = dh_group.add_tile(Gtk.Orientation.HORIZONTAL, spacing=12)
-        lbl_hk = Gtk.Label(label="Горячая клавиша", xalign=0)
+        lbl_hk = Gtk.Label(label=tr("hotkey_label"), xalign=0)
         lbl_hk.add_css_class("md3-field-label")
         lbl_hk.set_hexpand(True)
         t_hk.append(lbl_hk)
@@ -1294,12 +1294,12 @@ class FastClickerWindow(Adw.ApplicationWindow):
         t_hk.append(self.hotkey_btn)
 
         t_act = dh_group.add_tile(Gtk.Orientation.HORIZONTAL, spacing=12)
-        lbl_mode = Gtk.Label(label="Активация", xalign=0)
+        lbl_mode = Gtk.Label(label=tr("activation_label"), xalign=0)
         lbl_mode.add_css_class("md3-field-label")
         lbl_mode.set_hexpand(True)
         t_act.append(lbl_mode)
         seg_mode, self.trigger_mode_buttons = make_segmented(
-            [("toggle", "Переключение"), ("hold", "Удержание")],
+            [("toggle", tr("trig_toggle")), ("hold", tr("trig_hold"))],
             self.cfg["trigger_mode"],
             self._on_trigger_mode_changed,
         )
@@ -1322,7 +1322,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
         body.set_margin_bottom(16)
         scroll.set_child(body)
 
-        pal_grp = M3EGroup("Цвет и тема")
+        pal_grp = M3EGroup(tr("grp_color_theme"))
         t_sw = pal_grp.add_tile(Gtk.Orientation.HORIZONTAL, spacing=10)
         t_sw.set_halign(Gtk.Align.FILL)
         swatch_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
@@ -1346,14 +1346,14 @@ class FastClickerWindow(Adw.ApplicationWindow):
 
         t_th = pal_grp.add_tile(Gtk.Orientation.VERTICAL, spacing=4)
         seg_theme, _ = make_segmented(
-            [("dark", "Тёмная"), ("amoled", "AMOLED"), ("light", "Светлая")],
+            [("dark", tr("th_dark")), ("amoled", tr("th_amoled")), ("light", tr("th_light"))],
             self.cfg.get("theme_mode", "dark"),
             self._on_theme_mode_changed,
         )
         t_th.append(seg_theme)
 
         t_gl = pal_grp.add_tile(Gtk.Orientation.HORIZONTAL, spacing=12)
-        gl_lbl = Gtk.Label(label="Эффект стекла (Liquid Glass)", xalign=0)
+        gl_lbl = Gtk.Label(label=tr("glass_label"), xalign=0)
         gl_lbl.add_css_class("md3-field-label")
         gl_lbl.set_hexpand(True)
         gl_sw = Gtk.Switch()
@@ -1365,7 +1365,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
         t_gl.append(gl_sw)
 
         t_op = pal_grp.add_tile(Gtk.Orientation.VERTICAL, spacing=6)
-        lbl_op = Gtk.Label(label="Прозрачность окна", xalign=0)
+        lbl_op = Gtk.Label(label=tr("opacity_label"), xalign=0)
         lbl_op.add_css_class("md3-field-hint")
         t_op.append(lbl_op)
         seg_op, _ = make_segmented(
@@ -1376,9 +1376,9 @@ class FastClickerWindow(Adw.ApplicationWindow):
         t_op.append(seg_op)
         body.append(pal_grp)
 
-        lay_grp = M3EGroup("Масштаб и геометрия")
+        lay_grp = M3EGroup(tr("grp_scale_geo"))
         t_sc = lay_grp.add_tile(Gtk.Orientation.VERTICAL, spacing=6)
-        lbl_sc = Gtk.Label(label="Масштаб текста и элементов", xalign=0)
+        lbl_sc = Gtk.Label(label=tr("scale_label"), xalign=0)
         lbl_sc.add_css_class("md3-field-hint")
         t_sc.append(lbl_sc)
         seg_scale, _ = make_segmented(
@@ -1389,35 +1389,50 @@ class FastClickerWindow(Adw.ApplicationWindow):
         t_sc.append(seg_scale)
 
         t_rad = lay_grp.add_tile(Gtk.Orientation.VERTICAL, spacing=6)
-        lbl_rad = Gtk.Label(label="Мягкость скруглений", xalign=0)
+        lbl_rad = Gtk.Label(label=tr("radius_label"), xalign=0)
         lbl_rad.add_css_class("md3-field-hint")
         t_rad.append(lbl_rad)
         seg_rad, _ = make_segmented(
-            [("14", "Умеренно"), ("22", "Мягко"), ("28", "Максимум")],
+            [("14", tr("rad_mild")), ("22", tr("rad_soft")), ("28", tr("rad_max"))],
             str(self.cfg.get("corner_radius", 22)),
             self._on_radius_changed,
         )
         t_rad.append(seg_rad)
 
         t_den = lay_grp.add_tile(Gtk.Orientation.VERTICAL, spacing=6)
-        lbl_den = Gtk.Label(label="Плотность отступов", xalign=0)
+        lbl_den = Gtk.Label(label=tr("density_label"), xalign=0)
         lbl_den.add_css_class("md3-field-hint")
         t_den.append(lbl_den)
         seg_den, _ = make_segmented(
-            [("compact", "Компакт"), ("normal", "Обычная"), ("comfortable", "Простор")],
+            [("compact", tr("den_compact")), ("normal", tr("den_normal")), ("comfortable", tr("den_comf"))],
             self.cfg.get("density", "normal"),
             self._on_density_changed,
         )
         t_den.append(seg_den)
         body.append(lay_grp)
 
-        beh_grp = M3EGroup("Поведение и трей")
+        beh_grp = M3EGroup(tr("grp_behavior"))
+
+        # Language selector tile
+        t_lang = beh_grp.add_tile(Gtk.Orientation.HORIZONTAL, spacing=12)
+        lbl_lang = Gtk.Label(label=tr("lang_label"), xalign=0)
+        lbl_lang.add_css_class("md3-field-label")
+        lbl_lang.set_hexpand(True)
+        t_lang.append(lbl_lang)
+        lang_labels = [name for _, name in LANGUAGES]
+        lang_codes = [code for code, _ in LANGUAGES]
+        self.lang_dropdown = Gtk.DropDown.new_from_strings(lang_labels)
+        cur_lang = self.cfg.get("language", "auto")
+        self.lang_dropdown.set_selected(lang_codes.index(cur_lang) if cur_lang in lang_codes else 0)
+        self.lang_dropdown.connect("notify::selected", self._on_language_changed)
+        t_lang.append(self.lang_dropdown)
+
         for label, cfg_key in [
-            ("Общая горячая клавиша для всех профилей", "global_hotkey"),
-            ("Сворачивать в трей при закрытии", "close_to_tray"),
-            ("Авто-включение слушателя при старте", "auto_arm"),
-            ("Уведомления при запуске / паузе", "notify_on_toggle"),
-            ("Звуковой сигнал при запуске / паузе", "sound_on_toggle"),
+            (tr("opt_global_hk"), "global_hotkey"),
+            (tr("opt_close_tray"), "close_to_tray"),
+            (tr("opt_auto_arm"), "auto_arm"),
+            (tr("opt_notify"), "notify_on_toggle"),
+            (tr("opt_sound"), "sound_on_toggle"),
         ]:
             tile = beh_grp.add_tile(Gtk.Orientation.HORIZONTAL, spacing=12)
             lbl = Gtk.Label(label=label, xalign=0)
@@ -1432,7 +1447,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
             tile.append(sw)
         body.append(beh_grp)
 
-        quit_btn = Gtk.Button(label="Выйти из программы полностью")
+        quit_btn = Gtk.Button(label=tr("btn_quit_all"))
         quit_btn.add_css_class("md3-primary-btn")
         quit_btn.add_css_class("stop")
         quit_btn.set_margin_top(6)
@@ -1654,11 +1669,21 @@ class FastClickerWindow(Adw.ApplicationWindow):
         save_config(self.cfg)
         return False
 
+    def _on_language_changed(self, dropdown, _pspec):
+        idx = dropdown.get_selected()
+        if 0 <= idx < len(LANGUAGES):
+            code = LANGUAGES[idx][0]
+            if code != self.cfg.get("language", "auto"):
+                self.cfg["language"] = code
+                save_config(self.cfg)
+                set_language(code)
+                GLib.idle_add(self.app.reopen_window)
+
     def _on_toggle_settings_page(self, _btn):
         if self.current_page == "main":
             self.current_page = "settings"
             self.stack.set_visible_child_name("settings")
-            self.header_title.set_label("Оформление и настройки")
+            self.header_title.set_label(tr("settings_title"))
             self.nav_btn.set_icon_name("go-previous-symbolic")
             self.footer.set_visible(False)
         else:
@@ -1865,33 +1890,33 @@ class FastClickerWindow(Adw.ApplicationWindow):
             self.status_dot.add_css_class("active")
             at = self.cfg.get("action_type", "mouse")
             if at == "macro":
-                self.status_title.set_label("Выполняет макрос")
+                self.status_title.set_label(tr("st_macro"))
             elif at == "keyboard":
                 km = self.cfg.get("kbd_mode", "tap")
                 if km == "text":
-                    self.status_title.set_label("Отправляет текст")
+                    self.status_title.set_label(tr("st_typing"))
                 else:
                     tk = key_label(self.cfg.get("target_key_code", 57), self.cfg.get("target_key_mod", 0))
-                    self.status_title.set_label(f"{'Удерживает' if km == 'hold' else 'Нажимает'} {tk}")
+                    self.status_title.set_label(tr("st_holding", k=tk) if km == "hold" else tr("st_tapping", k=tk))
             else:
                 b = self.cfg.get("button", "left")
-                self.status_title.set_label("Прокручивает" if b.startswith("scroll") else "Кликает")
-            action_word = "Отпустите" if self.cfg["trigger_mode"] == "hold" else "Нажмите"
-            self.status_sub.set_label(f"{action_word} {hk} для паузы")
-            self.action_btn.set_label("Остановить")
+                self.status_title.set_label(tr("st_scrolling") if b.startswith("scroll") else tr("st_clicking"))
+            action_word = tr("word_release") if self.cfg["trigger_mode"] == "hold" else tr("word_press")
+            self.status_sub.set_label(tr("st_active_sub", w=action_word, hk=hk))
+            self.action_btn.set_label(tr("btn_stop"))
             self.action_btn.add_css_class("stop")
         elif self.is_armed:
             self.status_bar.add_css_class("armed")
             self.status_dot.add_css_class("armed")
-            self.status_title.set_label(f"Готов — нажмите {hk}")
-            mode_hint = "удерживайте" if self.cfg["trigger_mode"] == "hold" else "нажмите"
-            self.status_sub.set_label(f"Перейдите в нужное окно и {mode_hint} {hk}")
-            self.action_btn.set_label("Отключить")
+            self.status_title.set_label(tr("st_ready", hk=hk))
+            mode_hint = tr("act_hold") if self.cfg["trigger_mode"] == "hold" else tr("act_press")
+            self.status_sub.set_label(tr("st_ready_sub", act=mode_hint, hk=hk))
+            self.action_btn.set_label(tr("btn_disable"))
             self.action_btn.add_css_class("stop")
         else:
-            self.status_title.set_label("Остановлен")
-            self.status_sub.set_label(f"Клавиша активации: {hk}")
-            self.action_btn.set_label(f"Включить ({hk})")
+            self.status_title.set_label(tr("st_stopped"))
+            self.status_sub.set_label(tr("st_stopped_sub", hk=hk))
+            self.action_btn.set_label(tr("btn_enable", hk=hk))
 
         if hasattr(self, "tray"):
             self.tray.refresh()
@@ -2428,6 +2453,20 @@ class FastClickerApp(Adw.Application):
         if not win:
             win = FastClickerWindow(self)
         win.present()
+
+    def reopen_window(self):
+        old = self.props.active_window
+        if old:
+            old._force_quit = True
+            old._cancel_capture()
+            old._stop_backend(wait=True)
+            old.tray.close()
+            _ALL_SLIDERS.clear()
+            old.destroy()
+        new_win = FastClickerWindow(self)
+        new_win.present()
+        new_win._on_toggle_settings_page(None)
+        return False
 
 
 def main():

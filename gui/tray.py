@@ -5,6 +5,7 @@ and DBusMenu (com.canonical.dbusmenu) using GLib/Gio D-Bus (zero external depend
 
 import os
 from gi.repository import Gio, GLib
+from i18n import tr
 
 SNI_INTROSPECTION = """
 <node>
@@ -262,7 +263,7 @@ class TrayController:
         armed = info.get("armed", False)
         clicking = info.get("clicking", False)
 
-        status_text = "Статус: Активен" if clicking else ("Статус: Ожидает хоткей" if armed else "Статус: Остановлен")
+        status_text = tr("tray_status_active") if clicking else (tr("tray_status_armed") if armed else tr("tray_status_stopped"))
 
         # Profiles submenu
         profile_items = []
@@ -274,40 +275,40 @@ class TrayController:
         # Quick intervals submenu
         interval_items = [
             item("MAX (2000 CPS)", lambda: self.cb["set_quick_interval"](0.0, "ms")),
-            item("10 мс (100 CPS)", lambda: self.cb["set_quick_interval"](10.0, "ms")),
-            item("50 мс (20 CPS)", lambda: self.cb["set_quick_interval"](50.0, "ms")),
-            item("250 мс (4 CPS)", lambda: self.cb["set_quick_interval"](250.0, "ms")),
-            item("1 сек", lambda: self.cb["set_quick_interval"](1.0, "s")),
-            item("5 сек", lambda: self.cb["set_quick_interval"](5.0, "s")),
-            item("30 сек (AFK)", lambda: self.cb["set_quick_interval"](30.0, "s")),
+            item(f"10 {tr('unit_ms')} (100 CPS)", lambda: self.cb["set_quick_interval"](10.0, "ms")),
+            item(f"50 {tr('unit_ms')} (20 CPS)", lambda: self.cb["set_quick_interval"](50.0, "ms")),
+            item(f"250 {tr('unit_ms')} (4 CPS)", lambda: self.cb["set_quick_interval"](250.0, "ms")),
+            item(f"1 {tr('unit_s')}", lambda: self.cb["set_quick_interval"](1.0, "s")),
+            item(f"5 {tr('unit_s')}", lambda: self.cb["set_quick_interval"](5.0, "s")),
+            item(f"30 {tr('unit_s')} (AFK)", lambda: self.cb["set_quick_interval"](30.0, "s")),
         ]
 
         # Quick action submenu
         action_items = [
-            item("Мышь: Левая (ЛКМ)", lambda: self.cb["set_quick_action"]("mouse", "left")),
-            item("Мышь: Правая (ПКМ)", lambda: self.cb["set_quick_action"]("mouse", "right")),
-            item("Мышь: Средняя (СКМ)", lambda: self.cb["set_quick_action"]("mouse", "middle")),
-            item("Мышь: Колесо вверх", lambda: self.cb["set_quick_action"]("mouse", "scroll-up")),
-            item("Мышь: Колесо вниз", lambda: self.cb["set_quick_action"]("mouse", "scroll-down")),
+            item(tr("tray_m_left"), lambda: self.cb["set_quick_action"]("mouse", "left")),
+            item(tr("tray_m_right"), lambda: self.cb["set_quick_action"]("mouse", "right")),
+            item(tr("tray_m_mid"), lambda: self.cb["set_quick_action"]("mouse", "middle")),
+            item(tr("tray_m_su"), lambda: self.cb["set_quick_action"]("mouse", "scroll-up")),
+            item(tr("tray_m_sd"), lambda: self.cb["set_quick_action"]("mouse", "scroll-down")),
             sep(),
-            item("Клавиатура: Нажимать", lambda: self.cb["set_quick_action"]("keyboard", "tap")),
-            item("Клавиатура: Зажать", lambda: self.cb["set_quick_action"]("keyboard", "hold")),
-            item("Клавиатура: Текст / Спам", lambda: self.cb["set_quick_action"]("keyboard", "text")),
+            item(tr("tray_k_tap"), lambda: self.cb["set_quick_action"]("keyboard", "tap")),
+            item(tr("tray_k_hold"), lambda: self.cb["set_quick_action"]("keyboard", "hold")),
+            item(tr("tray_k_text"), lambda: self.cb["set_quick_action"]("keyboard", "text")),
             sep(),
-            item("Макрос (цепочка)", lambda: self.cb["set_quick_action"]("macro", "macro")),
+            item(tr("tray_macro"), lambda: self.cb["set_quick_action"]("macro", "macro")),
         ]
 
         root_children = [
             item(status_text, enabled=False),
             sep(),
-            item("Скрыть окно" if visible else "Показать окно", self.cb["toggle_window"]),
-            item("Отключить слушатель" if armed else "Включить слушатель", self.cb["toggle_arm"]),
+            item(tr("tray_hide") if visible else tr("tray_show"), self.cb["toggle_window"]),
+            item(tr("tray_disable") if armed else tr("tray_enable"), self.cb["toggle_arm"]),
             sep(),
-            item("Профили", children=profile_items),
-            item("Быстрый интервал", children=interval_items),
-            item("Быстрое действие", children=action_items),
+            item(tr("tray_profiles"), children=profile_items),
+            item(tr("tray_interval"), children=interval_items),
+            item(tr("tray_action"), children=action_items),
             sep(),
-            item("Выход", self.cb["quit_app"]),
+            item(tr("tray_quit"), self.cb["quit_app"]),
         ]
 
         return (0, {"children-display": GLib.Variant("s", "submenu")}, [GLib.Variant("(ia{sv}av)", ch) for ch in root_children])

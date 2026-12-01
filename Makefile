@@ -16,6 +16,7 @@ install: veloclick
 	install -m 755 gui/veloclick_gui.py $(LIBDIR)/veloclick_gui.py
 	install -m 644 gui/theme.py $(LIBDIR)/theme.py
 	install -m 644 gui/tray.py $(LIBDIR)/tray.py
+	install -m 644 gui/i18n.py $(LIBDIR)/i18n.py
 	ln -sf $(LIBDIR)/veloclick_gui.py $(BINDIR)/veloclick-gui
 	install -m 644 assets/veloclick.svg $(DATADIR)/icons/hicolor/scalable/apps/veloclick.svg
 	sed "s|^Exec=.*|Exec=$(BINDIR)/veloclick-gui|" assets/veloclick.desktop > $(DATADIR)/applications/veloclick.desktop

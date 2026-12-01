@@ -308,6 +308,7 @@ class TrayController:
             item(tr("tray_interval"), children=interval_items),
             item(tr("tray_action"), children=action_items),
             sep(),
+            item(tr("tray_restart"), self.cb["restart_app"]),
             item(tr("tray_quit"), self.cb["quit_app"]),
         ]
 

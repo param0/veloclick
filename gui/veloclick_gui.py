@@ -594,21 +594,25 @@ class SlidingSegmented(Gtk.Overlay):
     def _animate_to(self, target: float):
         if abs(target - self._pos) < 0.001:
             self._pos = target
+            self._vel = 0.0
             self.canvas.queue_draw()
             return
         if self._anim is not None:
             self._anim.pause()
-        spring = Adw.SpringParams.new(0.76, 1.0, 380.0)
+        spring = Adw.SpringParams.new(0.95, 1.0, 260.0)
         start = self._pos
+        span = max(0.001, abs(target - start))
 
         def on_val(v):
-            self._vel = abs(v - self._pos)
             self._pos = v
+            # Smooth analytical bell curve for liquid stretch (no dt jitter)
+            prog = max(0.0, min(1.0, abs(v - start) / span))
+            self._vel = math.sin(prog * math.pi)
             self.canvas.queue_draw()
 
         target_cb = Adw.CallbackAnimationTarget.new(on_val)
         self._anim = Adw.SpringAnimation.new(self, start, target, spring, target_cb)
-        self._anim.connect("done", lambda _a: setattr(self, "_vel", 0.0) or self.canvas.queue_draw())
+        self._anim.connect("done", lambda _a: (setattr(self, "_vel", 0.0), self.canvas.queue_draw()))
         self._anim.play()
 
     def sync_position(self):
@@ -617,6 +621,7 @@ class SlidingSegmented(Gtk.Overlay):
             if self.buttons[k].get_active():
                 self._pos = float(idx)
                 break
+        self._vel = 0.0
         self.canvas.queue_draw()
 
     def _on_draw(self, _area, cr, width: int, height: int):
@@ -626,8 +631,8 @@ class SlidingSegmented(Gtk.Overlay):
             return
         slot_w = width / float(n)
         pos = max(0.0, min(float(n - 1), self._pos))
-        # Subtle liquid stretch during spring travel
-        stretch = min(slot_w * 0.14, self._vel * slot_w * 1.4)
+        # Subtle, jitter-free liquid stretch during travel
+        stretch = self._vel * slot_w * 0.08
         px = pos * slot_w - stretch * 0.5
         pw = slot_w + stretch
         px = max(0.5, min(width - pw - 0.5, px))
@@ -716,8 +721,8 @@ class FastClickerWindow(Adw.ApplicationWindow):
         self.app = app
         self.cfg = load_config()
         set_language(self.cfg.get("language", "auto"))
-        self.proc: subprocess.Popen | None = None
-        self.reader_thread: threading.Thread | None = None
+        self.procs: dict[str, subprocess.Popen] = {}
+        self.active_profiles: set[str] = set()
         self.capture_stop: threading.Event | None = None
         self._restart_timer_id: int | None = None
         self._suppress_signals = False
@@ -799,6 +804,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
             "select_profile": self.apply_profile,
             "set_quick_interval": self._set_quick_interval,
             "set_quick_action": self._set_quick_action,
+            "restart_app": self.restart_completely,
             "quit_app": self.quit_completely,
         })
 
@@ -948,8 +954,8 @@ class FastClickerWindow(Adw.ApplicationWindow):
 
         # Animated mode stack (Mouse / Keyboard / Macro)
         self.mode_stack = Gtk.Stack()
-        self.mode_stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
-        self.mode_stack.set_transition_duration(230)
+        self.mode_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self.mode_stack.set_transition_duration(190)
         self.mode_stack.set_vhomogeneous(False)
         self.mode_stack.set_interpolate_size(True)
         body.append(self.mode_stack)
@@ -1667,6 +1673,9 @@ class FastClickerWindow(Adw.ApplicationWindow):
     def _on_bool_setting(self, key: str, state: bool):
         self.cfg[key] = bool(state)
         save_config(self.cfg)
+        if key == "global_hotkey" and self.is_armed and not self.is_clicking:
+            self._stop_backend(wait=False)
+            self._start_backend()
         return False
 
     def _on_language_changed(self, dropdown, _pspec):
@@ -1877,7 +1886,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
         for g in self._m3e_groups:
             g.sync_corners()
 
-    def _update_ui_state(self):
+    def _update_ui_state(self, refresh_tray: bool = True):
         hk = key_label(self.cfg["hotkey_code"], self.cfg.get("hotkey_mod", 0))
         self.status_bar.remove_css_class("armed")
         self.status_bar.remove_css_class("active")
@@ -1888,19 +1897,11 @@ class FastClickerWindow(Adw.ApplicationWindow):
         if self.is_clicking:
             self.status_bar.add_css_class("active")
             self.status_dot.add_css_class("active")
-            at = self.cfg.get("action_type", "mouse")
-            if at == "macro":
-                self.status_title.set_label(tr("st_macro"))
-            elif at == "keyboard":
-                km = self.cfg.get("kbd_mode", "tap")
-                if km == "text":
-                    self.status_title.set_label(tr("st_typing"))
-                else:
-                    tk = key_label(self.cfg.get("target_key_code", 57), self.cfg.get("target_key_mod", 0))
-                    self.status_title.set_label(tr("st_holding", k=tk) if km == "hold" else tr("st_tapping", k=tk))
+            if self.active_profiles:
+                names = ", ".join(sorted(self.active_profiles))
+                self.status_title.set_label(names)
             else:
-                b = self.cfg.get("button", "left")
-                self.status_title.set_label(tr("st_scrolling") if b.startswith("scroll") else tr("st_clicking"))
+                self.status_title.set_label(tr("st_clicking"))
             action_word = tr("word_release") if self.cfg["trigger_mode"] == "hold" else tr("word_press")
             self.status_sub.set_label(tr("st_active_sub", w=action_word, hk=hk))
             self.action_btn.set_label(tr("btn_stop"))
@@ -1908,7 +1909,16 @@ class FastClickerWindow(Adw.ApplicationWindow):
         elif self.is_armed:
             self.status_bar.add_css_class("armed")
             self.status_dot.add_css_class("armed")
-            self.status_title.set_label(tr("st_ready", hk=hk))
+            if len(self.procs) > 1 and not self.cfg.get("global_hotkey", False):
+                profs = self.cfg.get("profiles", {})
+                hks = []
+                for pname in self.procs.keys():
+                    pd = profs.get(pname, {})
+                    hks.append(key_label(int(pd.get("hotkey_code", 64)), int(pd.get("hotkey_mod", 0))))
+                hk_summary = ", ".join(hks[:4])
+                self.status_title.set_label(tr("st_ready", hk=hk_summary))
+            else:
+                self.status_title.set_label(tr("st_ready", hk=hk))
             mode_hint = tr("act_hold") if self.cfg["trigger_mode"] == "hold" else tr("act_press")
             self.status_sub.set_label(tr("st_ready_sub", act=mode_hint, hk=hk))
             self.action_btn.set_label(tr("btn_disable"))
@@ -1918,7 +1928,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
             self.status_sub.set_label(tr("st_stopped_sub", hk=hk))
             self.action_btn.set_label(tr("btn_enable", hk=hk))
 
-        if hasattr(self, "tray"):
+        if refresh_tray and hasattr(self, "tray"):
             self.tray.refresh()
 
     # ---------------- CALLBACKS ----------------
@@ -2065,18 +2075,20 @@ class FastClickerWindow(Adw.ApplicationWindow):
     def _on_setting_changed(self, *_args):
         if self._suppress_signals:
             return
-        self._sync_cfg_from_widgets()
-        self._update_ui_state()
-        if self.is_armed and not self.is_clicking:
-            if self._restart_timer_id is not None:
-                GLib.source_remove(self._restart_timer_id)
-            self._restart_timer_id = GLib.timeout_add(450, self._apply_settings_debounced)
+        # Update light UI state immediately; defer disk I/O, D-Bus & backend restart so animations stay 100% smooth
+        self._update_ui_state(refresh_tray=False)
+        if self._restart_timer_id is not None:
+            GLib.source_remove(self._restart_timer_id)
+        self._restart_timer_id = GLib.timeout_add(340, self._apply_settings_debounced)
 
     def _apply_settings_debounced(self):
         self._restart_timer_id = None
+        self._sync_cfg_from_widgets()
         if self.is_armed and not self.is_clicking:
             self._stop_backend(wait=False)
             self._start_backend()
+        elif hasattr(self, "tray"):
+            self.tray.refresh()
         return False
 
     # ---------------- TRAY CALLBACKS ----------------
@@ -2134,6 +2146,19 @@ class FastClickerWindow(Adw.ApplicationWindow):
         else:
             self.present()
         self.tray.refresh()
+
+    def restart_completely(self):
+        self._force_quit = True
+        self._cancel_capture()
+        self._stop_backend(wait=True)
+        self.tray.close()
+        subprocess.Popen(
+            [sys.executable, os.path.realpath(__file__)],
+            start_new_session=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        self.app.quit()
 
     def quit_completely(self):
         self._force_quit = True
@@ -2241,39 +2266,40 @@ class FastClickerWindow(Adw.ApplicationWindow):
 
     # ---------------- BACKEND CONTROL ----------------
 
-    def _write_script_file(self, lines: list[str]) -> str:
+    def _write_script_file(self, lines: list[str], tag: str = "default") -> str:
         os.makedirs(CONFIG_DIR, exist_ok=True)
-        with open(MACRO_SCRIPT_PATH, "w", encoding="utf-8") as f:
+        safe_tag = "".join(c if c.isalnum() else "_" for c in tag)[:32] or "default"
+        path = os.path.join(CONFIG_DIR, f"macro_{safe_tag}.fc")
+        with open(path, "w", encoding="utf-8") as f:
             f.write("\n".join(lines) + "\n")
-        return MACRO_SCRIPT_PATH
+        return path
 
-    def _build_cmd(self) -> list[str]:
-        self._sync_cfg_from_widgets()
-        at = self.cfg.get("action_type", "mouse")
-        km = self.cfg.get("kbd_mode", "tap")
+    def _build_cmd_for(self, pcfg: dict, profile_name: str) -> list[str]:
+        at = pcfg.get("action_type", "mouse")
+        km = pcfg.get("kbd_mode", "tap")
         is_kbd = at == "keyboard"
         is_kbd_hold = is_kbd and km == "hold"
         is_kbd_text = is_kbd and km == "text"
         is_macro = at == "macro"
-        ms = interval_to_ms(self.cfg["interval_value"], self.cfg.get("interval_unit", "ms"))
+        ms = interval_to_ms(float(pcfg.get("interval_value", 10.0)), pcfg.get("interval_unit", "ms"))
 
         cmd = [
             find_fastclicker_bin(),
             "--status-lines",
             "--interval-ms", f"{ms:.3f}",
-            "--hotkey", str(self.cfg["hotkey_code"]),
-            "--mod", str(self.cfg.get("hotkey_mod", 0)),
-            "--mode", self.cfg["trigger_mode"],
+            "--hotkey", str(pcfg.get("hotkey_code", 64)),
+            "--mod", str(pcfg.get("hotkey_mod", 0)),
+            "--mode", pcfg.get("trigger_mode", "toggle"),
         ]
 
         if is_kbd_text:
-            lines = text_to_script_lines(self.cfg.get("spam_text", ""), bool(self.cfg.get("spam_enter", True)))
+            lines = text_to_script_lines(str(pcfg.get("spam_text", "")), bool(pcfg.get("spam_enter", True)))
             if not lines:
                 lines = ["WAIT 100"]
-            cmd += ["--script", self._write_script_file(lines)]
+            cmd += ["--script", self._write_script_file(lines, profile_name)]
         elif is_macro:
             lines = []
-            for st in self.cfg.get("macro_steps", []):
+            for st in pcfg.get("macro_steps", []):
                 k = st.get("kind")
                 if k == "key":
                     codes = mod_mask_to_codes(int(st.get("mod", 0))) + [int(st.get("code", 57))]
@@ -2290,128 +2316,181 @@ class FastClickerWindow(Adw.ApplicationWindow):
                     lines.append(f"WAIT {max(0.0, float(st.get('sec', 0.5)) * 1000.0):.1f}")
             if not lines:
                 lines = ["WAIT 100"]
-            cmd += ["--script", self._write_script_file(lines)]
+            cmd += ["--script", self._write_script_file(lines, profile_name)]
         elif is_kbd:
-            cmd += ["--target-key", str(self.cfg.get("target_key_code", 57))]
-            if self.cfg.get("target_key_mod", 0):
-                cmd += ["--target-mod", str(self.cfg["target_key_mod"])]
+            cmd += ["--target-key", str(pcfg.get("target_key_code", 57))]
+            if pcfg.get("target_key_mod", 0):
+                cmd += ["--target-mod", str(pcfg["target_key_mod"])]
             if is_kbd_hold:
                 cmd.append("--hold-press")
-            elif float(self.cfg.get("kbd_hold_sec", 0.0)) > 0.0:
-                cmd += ["--hold-ms", f"{float(self.cfg['kbd_hold_sec']) * 1000.0:.1f}"]
+            elif float(pcfg.get("kbd_hold_sec", 0.0)) > 0.0:
+                cmd += ["--hold-ms", f"{float(pcfg['kbd_hold_sec']) * 1000.0:.1f}"]
         else:
-            cmd += ["--button", self.cfg["button"]]
-            if self.cfg["double_click"] and not self.cfg["button"].startswith("scroll"):
+            btn = pcfg.get("button", "left")
+            cmd += ["--button", btn]
+            if pcfg.get("double_click", False) and not btn.startswith("scroll"):
                 cmd.append("--double")
-            if self.cfg["pos_mode"] == "fixed":
+            if pcfg.get("pos_mode", "cursor") == "fixed":
                 sw, sh = get_screen_size()
-                cmd += ["--screen", f"{sw},{sh}", "--pos", f"{self.cfg['pos_x']},{self.cfg['pos_y']}"]
+                cmd += ["--screen", f"{sw},{sh}", "--pos", f"{pcfg.get('pos_x', 960)},{pcfg.get('pos_y', 540)}"]
 
         if IS_HYPRLAND and (is_kbd or is_macro):
-            wl_mode = self.cfg.get("win_lock_mode", "auto")
+            wl_mode = pcfg.get("win_lock_mode", "auto")
             if wl_mode == "auto":
                 cmd += ["--target-window", "auto"]
-            elif wl_mode == "specific" and self.cfg.get("win_lock_addr"):
-                cmd += ["--target-window", self.cfg["win_lock_addr"]]
+            elif wl_mode == "specific" and pcfg.get("win_lock_addr"):
+                cmd += ["--target-window", pcfg["win_lock_addr"]]
 
-        if (not is_kbd_hold) and (not is_macro) and (not is_kbd_text) and self.cfg["jitter_ms"] > 0:
-            cmd += ["--jitter-ms", str(self.cfg["jitter_ms"])]
-        if self.cfg["limit_mode"] == "seconds":
-            cmd += ["--duration", str(self.cfg["duration_sec"])]
-        elif (not is_kbd_hold) and self.cfg["limit_mode"] == "clicks":
-            cmd += ["--count", str(self.cfg["max_clicks"])]
+        if (not is_kbd_hold) and (not is_macro) and (not is_kbd_text) and float(pcfg.get("jitter_ms", 0.0)) > 0:
+            cmd += ["--jitter-ms", str(pcfg["jitter_ms"])]
+        lm = pcfg.get("limit_mode", "infinite")
+        if lm == "seconds":
+            cmd += ["--duration", str(pcfg.get("duration_sec", 10.0))]
+        elif (not is_kbd_hold) and lm == "clicks":
+            cmd += ["--count", str(pcfg.get("max_clicks", 500))]
         return cmd
 
     def _start_backend(self):
-        if self.proc is not None:
+        if self.procs:
             return
-        cmd = self._build_cmd()
-        try:
-            self.proc = subprocess.Popen(
-                cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1
-            )
-        except Exception as e:
-            self.status_title.set_label("Ошибка запуска")
-            self.status_sub.set_label(str(e))
-            return
+        self._sync_cfg_from_widgets()
 
-        self.is_armed = True
-        self.is_clicking = False
-        self.clicks_lbl.set_label("0")
-        self.timer_lbl.set_label("0.0 с")
-        self._update_ui_state()
+        # Build list of (profile_name, profile_cfg) to arm simultaneously
+        targets: list[tuple[str, dict]] = []
+        active_name = self.cfg.get("active_profile", "VeloClick")
 
-        proc_ref = self.proc
+        if self.cfg.get("global_hotkey", False):
+            targets.append((active_name, dict(self.cfg)))
+        else:
+            # Active profile always gets priority on its hotkey
+            used_hotkeys: set[tuple[int, int]] = set()
+            act_hk = (int(self.cfg.get("hotkey_code", 64)), int(self.cfg.get("hotkey_mod", 0)))
+            used_hotkeys.add(act_hk)
+            targets.append((active_name, dict(self.cfg)))
 
-        def reader():
-            assert proc_ref.stdout is not None
-            for raw in proc_ref.stdout:
-                line = raw.strip()
-                if not line:
+            for pname, pdata in self.cfg.get("profiles", {}).items():
+                if pname == active_name or not isinstance(pdata, dict):
                     continue
-                if line == "STATUS ACTIVE":
-                    GLib.idle_add(self._set_clicking_state, True)
-                elif line == "STATUS PAUSED":
-                    GLib.idle_add(self._set_clicking_state, False)
-                elif line.startswith("STATS "):
-                    parts = line.split()
-                    if len(parts) >= 3:
-                        GLib.idle_add(self._set_stats, parts[1], parts[2])
-            GLib.idle_add(self._on_backend_exited, proc_ref)
+                hk_pair = (int(pdata.get("hotkey_code", 64)), int(pdata.get("hotkey_mod", 0)))
+                if hk_pair in used_hotkeys:
+                    continue  # avoid duplicate conflict on same hotkey
+                used_hotkeys.add(hk_pair)
+                merged = dict(DEFAULT_CONFIG)
+                merged.update(pdata)
+                targets.append((pname, merged))
 
-        self.reader_thread = threading.Thread(target=reader, daemon=True)
-        self.reader_thread.start()
+        started_any = False
+        for pname, pcfg in targets:
+            cmd = self._build_cmd_for(pcfg, pname)
+            try:
+                proc = subprocess.Popen(
+                    cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1
+                )
+            except Exception as e:
+                if not started_any:
+                    self.status_title.set_label(tr("err_launch"))
+                    self.status_sub.set_label(str(e))
+                continue
+
+            self.procs[pname] = proc
+            started_any = True
+
+            def reader(proc_ref=proc, prof_name=pname):
+                assert proc_ref.stdout is not None
+                for raw in proc_ref.stdout:
+                    line = raw.strip()
+                    if not line:
+                        continue
+                    if line == "STATUS ACTIVE":
+                        GLib.idle_add(self._set_clicking_state, prof_name, True)
+                    elif line == "STATUS PAUSED":
+                        GLib.idle_add(self._set_clicking_state, prof_name, False)
+                    elif line.startswith("STATS "):
+                        parts = line.split()
+                        if len(parts) >= 3:
+                            GLib.idle_add(self._set_stats, parts[1], parts[2])
+                GLib.idle_add(self._on_backend_exited, prof_name, proc_ref)
+
+            threading.Thread(target=reader, daemon=True).start()
+
+        if started_any:
+            self.is_armed = True
+            self.is_clicking = False
+            self.active_profiles.clear()
+            self.clicks_lbl.set_label("0")
+            self.timer_lbl.set_label(f"0.0 {tr('sec_short')}")
+            self._update_ui_state()
 
     def _stop_backend(self, wait: bool = False):
         if self._restart_timer_id is not None:
             GLib.source_remove(self._restart_timer_id)
             self._restart_timer_id = None
-        proc = self.proc
-        self.proc = None
+        procs = list(self.procs.values())
+        self.procs.clear()
+        self.active_profiles.clear()
         self.is_armed = False
         self.is_clicking = False
-        if proc is not None and proc.poll() is None:
-            def _reap(p: subprocess.Popen):
-                try:
-                    p.send_signal(signal.SIGINT)
-                    p.wait(timeout=1.0)
-                except Exception:
-                    try:
-                        p.kill()
-                        p.wait(timeout=0.5)
-                    except Exception:
-                        pass
+        if procs:
+            def _reap_all(plist: list[subprocess.Popen]):
+                for p in plist:
+                    if p.poll() is None:
+                        try:
+                            p.send_signal(signal.SIGINT)
+                        except Exception:
+                            pass
+                for p in plist:
+                    if p.poll() is None:
+                        try:
+                            p.wait(timeout=1.0)
+                        except Exception:
+                            try:
+                                p.kill()
+                                p.wait(timeout=0.4)
+                            except Exception:
+                                pass
             if wait:
-                _reap(proc)
+                _reap_all(procs)
             else:
-                threading.Thread(target=_reap, args=(proc,), daemon=True).start()
+                threading.Thread(target=_reap_all, args=(procs,), daemon=True).start()
         self._update_ui_state()
 
-    def _set_clicking_state(self, active: bool):
-        if self.proc is None:
+    def _set_clicking_state(self, prof_name: str, active: bool):
+        if prof_name not in self.procs:
             return
-        if self.is_clicking != active:
+        was_in = prof_name in self.active_profiles
+        if active:
+            self.active_profiles.add(prof_name)
+        else:
+            self.active_profiles.discard(prof_name)
+
+        if was_in != active:
             if self.cfg.get("sound_on_toggle", False):
                 play_tone_async(980.0 if active else 560.0, 0.055)
             if self.cfg.get("notify_on_toggle", False):
-                send_notification_async("VeloClick", "Запущен" if active else "Пауза")
-        self.is_clicking = active
+                state_word = tr("notif_started") if active else tr("notif_paused")
+                send_notification_async("VeloClick", f"{prof_name} — {state_word}")
+
+        self.is_clicking = len(self.active_profiles) > 0
         self._update_ui_state()
 
     def _set_stats(self, clicks_str: str, elapsed_str: str):
-        if self.proc is None:
+        if not self.procs:
             return
         self.clicks_lbl.set_label(clicks_str)
         try:
-            self.timer_lbl.set_label(f"{float(elapsed_str):.1f} с")
+            self.timer_lbl.set_label(f"{float(elapsed_str):.1f} {tr('sec_short')}")
         except ValueError:
             pass
 
-    def _on_backend_exited(self, proc_ref):
-        if self.proc is proc_ref:
-            self.proc = None
-            self.is_armed = False
-            self.is_clicking = False
+    def _on_backend_exited(self, prof_name: str, proc_ref):
+        if self.procs.get(prof_name) is proc_ref:
+            del self.procs[prof_name]
+            self.active_profiles.discard(prof_name)
+            if not self.procs:
+                self.is_armed = False
+                self.is_clicking = False
+            else:
+                self.is_clicking = len(self.active_profiles) > 0
             self._update_ui_state()
 
     def _on_toggle_arm(self, _btn):

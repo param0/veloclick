@@ -309,6 +309,12 @@ def load_config() -> dict:
                     profs = data.pop("profiles", None)
                     cfg.update(data)
                     if isinstance(profs, dict) and profs:
+                        # Ensure every profile has its own hotkey fields (migration safety)
+                        for pname, pdata in profs.items():
+                            if isinstance(pdata, dict):
+                                pdata.setdefault("hotkey_code", 64)
+                                pdata.setdefault("hotkey_mod", 0)
+                                pdata.setdefault("trigger_mode", "toggle")
                         cfg["profiles"] = profs
         except Exception:
             pass
@@ -1712,12 +1718,14 @@ class FastClickerWindow(Adw.ApplicationWindow):
         try:
             self.cfg["active_profile"] = name
             keep_global_hk = bool(self.cfg.get("global_hotkey", False))
-            for k, v in profs[name].items():
-                if k not in PROFILE_KEYS:
-                    continue
+            pdata = profs[name]
+            for k in PROFILE_KEYS:
                 if keep_global_hk and k in HOTKEY_KEYS:
                     continue
-                self.cfg[k] = v
+                if k in pdata:
+                    self.cfg[k] = pdata[k]
+                elif k in HOTKEY_KEYS:
+                    self.cfg[k] = DEFAULT_CONFIG[k]
 
             unit = self.cfg.get("interval_unit", "ms")
             if unit in self.unit_buttons:

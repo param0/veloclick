@@ -541,10 +541,6 @@ headerbar.md3-header {{
     background-color: {hover_overlay};
 }}
 
-.md3-segmented button:active {{
-    transform: scale(0.96);
-}}
-
 .md3-segmented button:checked {{
     background-color: transparent;
     color: {c['on_secondary_container']};
@@ -578,10 +574,6 @@ headerbar.md3-header {{
 .md3-tabs button:hover {{
     color: {c['on_surface']};
     background-color: {hover_overlay};
-}}
-
-.md3-tabs button:active {{
-    transform: scale(0.96);
 }}
 
 .md3-tabs button:checked {{

@@ -671,26 +671,21 @@ class SlidingSegmented(Gtk.Overlay):
     def _animate_to(self, target: float):
         if abs(target - self._pos) < 0.001:
             self._pos = target
-            self._vel = 0.0
             self.canvas.queue_draw()
             return
         if self._anim is not None:
             self._anim.pause()
-        spring = Adw.SpringParams.new(0.95, 1.0, 260.0)
         start = self._pos
-        span = max(0.001, abs(target - start))
 
         def on_val(v):
             self._pos = v
-            # Smooth analytical bell curve for liquid stretch (no dt jitter)
-            prog = max(0.0, min(1.0, abs(v - start) / span))
-            self._vel = math.sin(prog * math.pi)
             self.canvas.queue_draw()
 
         target_cb = Adw.CallbackAnimationTarget.new(on_val)
-        self._anim = Adw.SpringAnimation.new(self, start, target, spring, target_cb)
-        self._anim.connect("done", lambda _a: (setattr(self, "_vel", 0.0), self.canvas.queue_draw()))
-        self._anim.play()
+        anim = Adw.TimedAnimation.new(self, start, target, 180, target_cb)
+        anim.set_easing(Adw.Easing.EASE_OUT_EXPO)
+        self._anim = anim
+        anim.play()
 
     def sync_position(self):
         vis = self._visible_keys()
@@ -698,7 +693,6 @@ class SlidingSegmented(Gtk.Overlay):
             if self.buttons[k].get_active():
                 self._pos = float(idx)
                 break
-        self._vel = 0.0
         self.canvas.queue_draw()
 
     def _on_draw(self, _area, cr, width: int, height: int):
@@ -708,11 +702,8 @@ class SlidingSegmented(Gtk.Overlay):
             return
         slot_w = width / float(n)
         pos = max(0.0, min(float(n - 1), self._pos))
-        # Subtle, jitter-free liquid stretch during travel
-        stretch = self._vel * slot_w * 0.08
-        px = pos * slot_w - stretch * 0.5
-        pw = slot_w + stretch
-        px = max(0.5, min(width - pw - 0.5, px))
+        px = max(0.5, min(width - slot_w - 0.5, pos * slot_w))
+        pw = slot_w
         py = 0.5
         ph = max(2.0, height - 1.5)
         rad = ph / 2.0
@@ -746,7 +737,7 @@ def make_segmented(items: list[tuple[str, str]], initial_key: str, on_change, cs
 def wrap_revealer(child: Gtk.Widget, revealed: bool = False) -> Gtk.Revealer:
     rev = Gtk.Revealer()
     rev.set_transition_type(Gtk.RevealerTransitionType.SLIDE_DOWN)
-    rev.set_transition_duration(210)
+    rev.set_transition_duration(140)
     rev.set_reveal_child(revealed)
     rev.set_child(child)
     return rev
@@ -1985,9 +1976,9 @@ class FastClickerWindow(Adw.ApplicationWindow):
         old = getattr(self, "_tab_fade_anim", None)
         if old is not None:
             old.pause()
-        widget.set_opacity(0.0)
+        widget.set_opacity(0.65)
         fade_tgt = Adw.PropertyAnimationTarget.new(widget, "opacity")
-        fade_anim = Adw.TimedAnimation.new(widget, 0.0, 1.0, 175, fade_tgt)
+        fade_anim = Adw.TimedAnimation.new(widget, 0.65, 1.0, 120, fade_tgt)
         fade_anim.set_easing(Adw.Easing.EASE_OUT_CUBIC)
         self._tab_fade_anim = fade_anim
         fade_anim.play()

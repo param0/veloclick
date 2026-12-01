@@ -1895,6 +1895,16 @@ class FastClickerWindow(Adw.ApplicationWindow):
             else:
                 self.cps_badge.set_label(f"{60000.0 / ms:.1f} {tr('per_min')}")
 
+    def _animate_fade_in(self, widget: Gtk.Widget):
+        if getattr(self, "_tab_fade_anim", None) is not None:
+            self._tab_fade_anim.pause()
+        widget.set_opacity(0.15)
+        target = Adw.PropertyAnimationTarget.new(widget, "opacity")
+        anim = Adw.TimedAnimation.new(widget, 0.15, 1.0, 190, target)
+        anim.set_easing(Adw.Easing.EASE_OUT_CUBIC)
+        self._tab_fade_anim = anim
+        anim.play()
+
     def _update_visibility(self):
         at = self.cfg.get("action_type", "mouse")
         is_mouse = at == "mouse"
@@ -1909,6 +1919,9 @@ class FastClickerWindow(Adw.ApplicationWindow):
 
         if self.mode_stack.get_visible_child_name() != at:
             self.mode_stack.set_visible_child_name(at)
+            child = self.mode_stack.get_visible_child()
+            if child is not None:
+                self._animate_fade_in(child)
 
         # Keep each tab's internal tiles independent of active tab so crossfade never collapses the outgoing tab
         self.middle_action_tile.set_visible(cur_btn in ("middle", "scroll-up", "scroll-down"))

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=VeloClick
+GenericName=Linux Autoclicker & Macro Tool
+Comment=Ultra-fast Linux uinput autoclicker & macro tool (Wayland / X11)
+Exec=veloclick-gui
+Icon=veloclick
+Terminal=false
+Categories=Utility;
+Keywords=autoclicker;clicker;mouse;keyboard;macro;veloclick;uinput;wayland;
+StartupWMClass=io.github.param0.veloclick

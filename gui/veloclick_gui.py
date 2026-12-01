@@ -1,0 +1,2286 @@
+#!/usr/bin/env python3
+"""
+FastClicker GUI — Clean Material You (MD3) on GTK4 + Libadwaita
+- Mouse: LMB, RMB, MMB, Scroll Up, Scroll Down, single/double, fixed point
+- Keyboard: Tap (with custom hold sec), Hold, Key Combos, Text/Spam (+ Enter, EN & RU)
+- Macro: multi-step chains (keys with hold sec, text, mouse clicks/scroll, delays)
+- System tray (StatusNotifierItem + DBusMenu) & Material You customization
+"""
+
+import glob
+import io
+import json
+import math
+import os
+import select
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import threading
+import time
+import wave
+
+SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
+if SCRIPT_DIR not in sys.path:
+    sys.path.insert(0, SCRIPT_DIR)
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
+
+from theme import PALETTES, build_css  # noqa: E402
+from tray import TrayController  # noqa: E402
+
+CONFIG_DIR = os.path.expanduser("~/.config/veloclick")
+CONFIG_PATH = os.path.join(CONFIG_DIR, "config.json")
+LEGACY_CONFIG_PATH = os.path.expanduser("~/.config/fastclicker/config.json")
+MACRO_SCRIPT_PATH = os.path.join(CONFIG_DIR, "macro.fc")
+APP_ID = "io.github.param0.veloclick"
+IS_HYPRLAND = bool(os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"))
+
+KEY_NAMES = {
+    1: "Esc", 2: "1", 3: "2", 4: "3", 5: "4", 6: "5", 7: "6", 8: "7", 9: "8", 10: "9", 11: "0",
+    12: "-", 13: "=", 14: "Backspace", 15: "Tab",
+    16: "Q", 17: "W", 18: "E", 19: "R", 20: "T", 21: "Y", 22: "U", 23: "I", 24: "O", 25: "P",
+    26: "[", 27: "]", 28: "Enter", 29: "Left Ctrl",
+    30: "A", 31: "S", 32: "D", 33: "F", 34: "G", 35: "H", 36: "J", 37: "K", 38: "L",
+    39: ";", 40: "'", 41: "`", 42: "Left Shift", 43: "\\",
+    44: "Z", 45: "X", 46: "C", 47: "V", 48: "B", 49: "N", 50: "M", 51: ",", 52: ".", 53: "/",
+    54: "Right Shift", 55: "Num *", 56: "Left Alt", 57: "Space", 58: "CapsLock",
+    59: "F1", 60: "F2", 61: "F3", 62: "F4", 63: "F5", 64: "F6",
+    65: "F7", 66: "F8", 67: "F9", 68: "F10", 69: "NumLock", 70: "ScrollLock",
+    71: "Num 7", 72: "Num 8", 73: "Num 9", 74: "Num -",
+    75: "Num 4", 76: "Num 5", 77: "Num 6", 78: "Num +",
+    79: "Num 1", 80: "Num 2", 81: "Num 3", 82: "Num 0", 83: "Num .",
+    87: "F11", 88: "F12", 97: "Right Ctrl", 100: "Right Alt",
+    102: "Home", 103: "Up", 104: "PageUp", 105: "Left", 106: "Right",
+    107: "End", 108: "Down", 109: "PageDown", 110: "Insert", 111: "Delete", 119: "Pause",
+    272: "Mouse Left", 273: "Mouse Right", 274: "Mouse Middle",
+    275: "Mouse 4", 276: "Mouse 5",
+}
+
+MOD_CTRL = 1 << 0
+MOD_ALT = 1 << 1
+MOD_SHIFT = 1 << 2
+MOD_SUPER = 1 << 3
+
+MOD_KEYCODES = {
+    29: MOD_CTRL, 97: MOD_CTRL,
+    56: MOD_ALT, 100: MOD_ALT,
+    42: MOD_SHIFT, 54: MOD_SHIFT,
+    125: MOD_SUPER, 126: MOD_SUPER,
+}
+
+# Physical keycode mapping for EN (QWERTY) and RU (ЙЦУКЕН) characters -> (keycode, shift_bool)
+CHAR_TO_KEY = {
+    # Digits & punctuation (US)
+    "1": (2, False), "2": (3, False), "3": (4, False), "4": (5, False), "5": (6, False),
+    "6": (7, False), "7": (8, False), "8": (9, False), "9": (10, False), "0": (11, False),
+    "-": (12, False), "=": (13, False), " ": (57, False), "\n": (28, False), "\t": (15, False),
+    "!": (2, True), "@": (3, True), "#": (4, True), "$": (5, True), "%": (6, True),
+    "^": (7, True), "&": (8, True), "*": (9, True), "(": (10, True), ")": (11, True),
+    "_": (12, True), "+": (13, True), "[": (26, False), "]": (27, False),
+    ";": (39, False), "'": (40, False), ",": (51, False), ".": (52, False), "/": (53, False),
+    "?": (53, True), ":": (39, True), '"': (40, True),
+    # Latin lowercase
+    "q": (16, False), "w": (17, False), "e": (18, False), "r": (19, False), "t": (20, False),
+    "y": (21, False), "u": (22, False), "i": (23, False), "o": (24, False), "p": (25, False),
+    "a": (30, False), "s": (31, False), "d": (32, False), "f": (33, False), "g": (34, False),
+    "h": (35, False), "j": (36, False), "k": (37, False), "l": (38, False),
+    "z": (44, False), "x": (45, False), "c": (46, False), "v": (47, False), "b": (48, False),
+    "n": (49, False), "m": (50, False),
+    # Russian ЙЦУКЕН lowercase (works when RU layout is active)
+    "й": (16, False), "ц": (17, False), "у": (18, False), "к": (19, False), "е": (20, False),
+    "н": (21, False), "г": (22, False), "ш": (23, False), "щ": (24, False), "з": (25, False),
+    "х": (26, False), "ъ": (27, False),
+    "ф": (30, False), "ы": (31, False), "в": (32, False), "а": (33, False), "п": (34, False),
+    "р": (35, False), "о": (36, False), "л": (37, False), "д": (38, False),
+    "ж": (39, False), "э": (40, False), "ё": (41, False),
+    "я": (44, False), "ч": (45, False), "с": (46, False), "м": (47, False), "и": (48, False),
+    "т": (49, False), "ь": (50, False), "б": (51, False), "ю": (52, False),
+}
+
+MOUSE_LABELS = {
+    "left": "ЛКМ",
+    "right": "ПКМ",
+    "middle": "СКМ",
+    "scroll-up": "Колесо ↑",
+    "scroll-down": "Колесо ↓",
+}
+
+PROFILE_KEYS = (
+    "interval_value", "interval_unit", "jitter_ms",
+    "action_type", "button", "target_key_code", "target_key_mod",
+    "kbd_mode", "kbd_hold_sec", "spam_text", "spam_enter",
+    "double_click", "limit_mode", "duration_sec", "max_clicks",
+    "pos_mode", "pos_x", "pos_y",
+    "win_lock_mode", "win_lock_addr",
+    "hotkey_code", "hotkey_mod", "trigger_mode",
+    "macro_steps",
+)
+HOTKEY_KEYS = ("hotkey_code", "hotkey_mod", "trigger_mode")
+
+DEFAULT_MACRO_STEPS = [
+    {"kind": "text", "text": "да", "enter": True},
+    {"kind": "wait", "sec": 0.5},
+]
+
+DEFAULT_PROFILES = {
+    "Быстрый клик": {
+        "interval_value": 10.0, "interval_unit": "ms", "jitter_ms": 0.0,
+        "action_type": "mouse", "button": "left", "target_key_code": 57, "target_key_mod": 0,
+        "kbd_mode": "tap", "kbd_hold_sec": 0.0, "spam_text": "да", "spam_enter": True,
+        "double_click": False, "limit_mode": "infinite", "duration_sec": 10.0, "max_clicks": 500,
+        "pos_mode": "cursor", "pos_x": 960, "pos_y": 540,
+        "hotkey_code": 64, "hotkey_mod": 0, "trigger_mode": "toggle",
+        "macro_steps": DEFAULT_MACRO_STEPS,
+    },
+    "Быстрый скролл": {
+        "interval_value": 15.0, "interval_unit": "ms", "jitter_ms": 0.0,
+        "action_type": "mouse", "button": "scroll-down", "target_key_code": 57, "target_key_mod": 0,
+        "kbd_mode": "tap", "kbd_hold_sec": 0.0, "spam_text": "да", "spam_enter": True,
+        "double_click": False, "limit_mode": "infinite", "duration_sec": 10.0, "max_clicks": 500,
+        "pos_mode": "cursor", "pos_x": 960, "pos_y": 540,
+        "hotkey_code": 64, "hotkey_mod": 0, "trigger_mode": "toggle",
+        "macro_steps": DEFAULT_MACRO_STEPS,
+    },
+    "Спам «да» + Enter": {
+        "interval_value": 0.5, "interval_unit": "s", "jitter_ms": 0.0,
+        "action_type": "keyboard", "button": "left", "target_key_code": 57, "target_key_mod": 0,
+        "kbd_mode": "text", "kbd_hold_sec": 0.0, "spam_text": "да", "spam_enter": True,
+        "double_click": False, "limit_mode": "infinite", "duration_sec": 10.0, "max_clicks": 50,
+        "pos_mode": "cursor", "pos_x": 960, "pos_y": 540,
+        "hotkey_code": 64, "hotkey_mod": 0, "trigger_mode": "toggle",
+        "macro_steps": DEFAULT_MACRO_STEPS,
+    },
+    "Авто-бег (W)": {
+        "interval_value": 10.0, "interval_unit": "ms", "jitter_ms": 0.0,
+        "action_type": "keyboard", "button": "left", "target_key_code": 17, "target_key_mod": 0,
+        "kbd_mode": "hold", "kbd_hold_sec": 0.0, "spam_text": "да", "spam_enter": True,
+        "double_click": False, "limit_mode": "infinite", "duration_sec": 10.0, "max_clicks": 500,
+        "pos_mode": "cursor", "pos_x": 960, "pos_y": 540,
+        "hotkey_code": 64, "hotkey_mod": 0, "trigger_mode": "toggle",
+        "macro_steps": DEFAULT_MACRO_STEPS,
+    },
+}
+
+DEFAULT_CONFIG = {
+    "interval_value": 10.0,
+    "interval_unit": "ms",     # ms | s | min
+    "jitter_ms": 0.0,
+    "action_type": "mouse",    # mouse | keyboard | macro
+    "button": "left",          # left | right | middle | scroll-up | scroll-down
+    "target_key_code": 57,     # KEY_SPACE
+    "target_key_mod": 0,
+    "kbd_mode": "tap",         # tap | hold | text
+    "kbd_hold_sec": 0.0,       # 0 = instant tap; >0 = hold N seconds per tap
+    "spam_text": "да",
+    "spam_enter": True,
+    "double_click": False,
+    "limit_mode": "infinite",  # infinite | seconds | clicks
+    "duration_sec": 10.0,
+    "max_clicks": 500,
+    "pos_mode": "cursor",      # cursor | fixed
+    "pos_x": 960,
+    "pos_y": 540,
+    "hotkey_code": 64,         # KEY_F6
+    "hotkey_mod": 0,
+    "trigger_mode": "toggle",  # toggle | hold
+    "win_lock_mode": "auto",   # off | auto | specific
+    "win_lock_addr": "",       # "address:0x..." when specific
+    "macro_steps": DEFAULT_MACRO_STEPS,
+    # Appearance
+    "palette": "slate",
+    "theme_mode": "dark",
+    "ui_scale": 1.0,
+    "corner_radius": 22,
+    "density": "normal",
+    "window_opacity": 1.0,
+    "glass_mode": False,
+    # Behavior
+    "global_hotkey": False,
+    "close_to_tray": True,
+    "auto_arm": True,
+    "notify_on_toggle": False,
+    "sound_on_toggle": False,
+    # Profiles
+    "active_profile": "Быстрый клик",
+    "profiles": {},
+}
+
+UNIT_PRESETS = {
+    "ms": [("100 мс", 100.0), ("20 мс", 20.0), ("10 мс", 10.0), ("2 мс", 2.0), ("1 мс", 1.0), ("MAX", 0.0)],
+    "s": [("0.5 с", 0.5), ("1 с", 1.0), ("2 с", 2.0), ("5 с", 5.0), ("10 с", 10.0), ("30 с", 30.0)],
+    "min": [("0.5 м", 0.5), ("1 м", 1.0), ("2 м", 2.0), ("5 м", 5.0), ("10 м", 10.0), ("30 м", 30.0)],
+}
+
+
+def find_fastclicker_bin() -> str:
+    candidates = [
+        os.path.expanduser("~/.local/bin/veloclick"),
+        "/usr/local/bin/veloclick",
+        "/usr/bin/veloclick",
+        os.path.join(os.path.dirname(SCRIPT_DIR), "veloclick"),
+        os.path.join(SCRIPT_DIR, "veloclick"),
+        shutil.which("veloclick") or "",
+        os.path.expanduser("~/.local/bin/fastclicker"),
+        shutil.which("fastclicker") or "",
+    ]
+    for path in candidates:
+        if path and os.path.isfile(path) and os.access(path, os.X_OK):
+            return path
+    return "veloclick"
+
+
+def key_label(code: int, mod_mask: int = 0) -> str:
+    parts = []
+    if mod_mask & MOD_CTRL:
+        parts.append("Ctrl")
+    if mod_mask & MOD_ALT:
+        parts.append("Alt")
+    if mod_mask & MOD_SHIFT:
+        parts.append("Shift")
+    if mod_mask & MOD_SUPER:
+        parts.append("Super")
+    parts.append(KEY_NAMES.get(code, f"Key #{code}"))
+    return " + ".join(parts)
+
+
+def mod_mask_to_codes(mod_mask: int) -> list[int]:
+    out = []
+    if mod_mask & MOD_CTRL:
+        out.append(29)
+    if mod_mask & MOD_ALT:
+        out.append(56)
+    if mod_mask & MOD_SHIFT:
+        out.append(42)
+    if mod_mask & MOD_SUPER:
+        out.append(125)
+    return out
+
+
+def text_to_script_lines(text: str, press_enter: bool = False) -> list[str]:
+    lines = []
+    for ch in text:
+        low = ch.lower()
+        is_upper = (ch != low) and ch.isalpha()
+        mapping = CHAR_TO_KEY.get(ch) or CHAR_TO_KEY.get(low)
+        if not mapping:
+            continue
+        code, need_shift = mapping
+        if is_upper:
+            need_shift = True
+        if need_shift:
+            lines.append(f"KEY 42+{code} 18")
+        else:
+            lines.append(f"KEY {code} 18")
+        lines.append("WAIT 12")
+    if press_enter:
+        lines.append("KEY 28 20")
+    return lines
+
+
+def interval_to_ms(value: float, unit: str) -> float:
+    if value <= 0.0:
+        return 0.0
+    if unit == "s":
+        return value * 1000.0
+    if unit == "min":
+        return value * 60000.0
+    return value
+
+
+def load_config() -> dict:
+    cfg = dict(DEFAULT_CONFIG)
+    cfg["profiles"] = {k: dict(v) for k, v in DEFAULT_PROFILES.items()}
+    path = CONFIG_PATH if os.path.isfile(CONFIG_PATH) else (LEGACY_CONFIG_PATH if os.path.isfile(LEGACY_CONFIG_PATH) else None)
+    if path:
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+                if isinstance(data, dict):
+                    if "interval_ms" in data and "interval_value" not in data:
+                        data["interval_value"] = data["interval_ms"]
+                        data["interval_unit"] = "ms"
+                    profs = data.pop("profiles", None)
+                    cfg.update(data)
+                    if isinstance(profs, dict) and profs:
+                        cfg["profiles"] = profs
+        except Exception:
+            pass
+    return cfg
+
+
+def save_config(cfg: dict) -> None:
+    try:
+        os.makedirs(CONFIG_DIR, exist_ok=True)
+        with open(CONFIG_PATH, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, indent=2, ensure_ascii=False)
+    except Exception:
+        pass
+
+
+def get_screen_size() -> tuple[int, int]:
+    # 1. Native GDK4 (works on GNOME, KDE, Sway, Hyprland, X11, XFCE, i3)
+    try:
+        disp = Gdk.Display.get_default()
+        if disp:
+            mons = disp.get_monitors()
+            n = mons.get_n_items()
+            if n > 0:
+                max_x, max_y = 0, 0
+                for i in range(n):
+                    m = mons.get_item(i)
+                    geo = m.get_geometry()
+                    sf = m.get_scale_factor() or 1
+                    max_x = max(max_x, (geo.x + geo.width) * sf)
+                    max_y = max(max_y, (geo.y + geo.height) * sf)
+                if max_x > 0 and max_y > 0:
+                    return int(max_x), int(max_y)
+    except Exception:
+        pass
+    # 2. Hyprland fallback
+    if IS_HYPRLAND:
+        try:
+            out = subprocess.check_output(["hyprctl", "monitors", "-j"], text=True, timeout=1.5)
+            monitors = json.loads(out)
+            if monitors:
+                max_x = max(int(m.get("x", 0) + m.get("width", 1920)) for m in monitors)
+                max_y = max(int(m.get("y", 0) + m.get("height", 1080)) for m in monitors)
+                return max_x, max_y
+        except Exception:
+            pass
+    return 1920, 1080
+
+
+def get_cursor_pos() -> tuple[int, int] | None:
+    # 1. Hyprland
+    if IS_HYPRLAND:
+        try:
+            out = subprocess.check_output(["hyprctl", "cursorpos"], text=True, timeout=1.0).strip()
+            parts = out.split(",")
+            if len(parts) == 2:
+                return int(parts[0].strip()), int(parts[1].strip())
+        except Exception:
+            pass
+    # 2. X11 / XWayland via xdotool
+    if shutil.which("xdotool"):
+        try:
+            out = subprocess.check_output(["xdotool", "getmouselocation"], text=True, timeout=1.0)
+            x = int(out.split("x:")[1].split()[0])
+            y = int(out.split("y:")[1].split()[0])
+            return x, y
+        except Exception:
+            pass
+    # 3. X11 / XWayland fallback via tkinter
+    try:
+        out = subprocess.check_output(
+            [sys.executable, "-c", "import tkinter as tk; r=tk.Tk(); r.withdraw(); print(r.winfo_pointerx(), r.winfo_pointery())"],
+            text=True, timeout=1.5, stderr=subprocess.DEVNULL,
+        ).strip()
+        parts = out.split()
+        if len(parts) == 2:
+            return int(parts[0]), int(parts[1])
+    except Exception:
+        pass
+    return None
+
+
+def get_hypr_windows() -> list[tuple[str, str]]:
+    if not IS_HYPRLAND:
+        return []
+    res = []
+    try:
+        out = subprocess.check_output(["hyprctl", "clients", "-j"], text=True, timeout=1.5)
+        for c in json.loads(out):
+            addr = c.get("address", "")
+            cls = c.get("class", "") or "window"
+            title = c.get("title", "") or cls
+            if cls in (APP_ID, "io.github.fastclicker"):
+                continue
+            if addr:
+                short = title if len(title) <= 34 else title[:33] + "…"
+                res.append((f"address:{addr}", f"[{cls}] {short}"))
+    except Exception:
+        pass
+    return res
+
+
+def play_tone_async(freq_hz: float = 880.0, duration_s: float = 0.055):
+    player = shutil.which("pw-play") or shutil.which("paplay")
+    if not player:
+        return
+
+    def worker():
+        try:
+            rate = 22050
+            n = int(rate * duration_s)
+            buf = io.BytesIO()
+            with wave.open(buf, "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(rate)
+                frames = bytearray()
+                for i in range(n):
+                    env = 0.5 * (1.0 - math.cos(2.0 * math.pi * i / max(1, n - 1)))
+                    sample = int(9000 * env * math.sin(2.0 * math.pi * freq_hz * i / rate))
+                    frames += struct.pack("<h", sample)
+                wf.writeframes(frames)
+            subprocess.run(
+                [player, "-"],
+                input=buf.getvalue(),
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=1.0,
+            )
+        except Exception:
+            pass
+
+    threading.Thread(target=worker, daemon=True).start()
+
+
+def send_notification_async(title: str, body: str):
+    if not shutil.which("notify-send"):
+        return
+    try:
+        subprocess.Popen(
+            ["notify-send", "-a", "VeloClick", "-i", "veloclick", "-t", "1500", title, body],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+    except Exception:
+        pass
+
+
+def capture_evdev_key(
+    stop_event: threading.Event,
+    accept_lmb: bool = False,
+    keyboard_only: bool = False,
+) -> tuple[int, int] | None:
+    fds = []
+    for path in sorted(glob.glob("/dev/input/event*")):
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+            fds.append(fd)
+        except OSError:
+            pass
+    if not fds:
+        return None
+
+    for fd in fds:
+        try:
+            while os.read(fd, 24 * 16):
+                pass
+        except OSError:
+            pass
+
+    ev_fmt = "llHHi"
+    ev_size = struct.calcsize(ev_fmt)
+    held_mods = 0
+
+    try:
+        while not stop_event.is_set():
+            readable, _, _ = select.select(fds, [], [], 0.08)
+            for fd in readable:
+                try:
+                    data = os.read(fd, ev_size * 16)
+                except OSError:
+                    continue
+                for offset in range(0, len(data) - ev_size + 1, ev_size):
+                    _, _, ev_type, code, value = struct.unpack_from(ev_fmt, data, offset)
+                    if ev_type != 1:
+                        continue
+                    if code in MOD_KEYCODES:
+                        if value in (1, 2):
+                            held_mods |= MOD_KEYCODES[code]
+                        elif value == 0:
+                            held_mods &= ~MOD_KEYCODES[code]
+                        continue
+                    if value == 1:
+                        if code == 1:
+                            return None
+                        if keyboard_only and 272 <= code <= 280:
+                            continue
+                        if not accept_lmb and code in (272, 273):
+                            continue
+                        return (code, held_mods)
+    finally:
+        for fd in fds:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    return None
+
+
+def make_segmented(items: list[tuple[str, str]], initial_key: str, on_change, css_class: str = "md3-segmented"):
+    box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+    box.add_css_class(css_class)
+    box.set_homogeneous(True)
+
+    buttons: dict[str, Gtk.ToggleButton] = {}
+    first_btn = None
+    for key, label in items:
+        btn = Gtk.ToggleButton(label=label)
+        btn.set_hexpand(True)
+        if first_btn is None:
+            first_btn = btn
+        else:
+            btn.set_group(first_btn)
+        if key == initial_key:
+            btn.set_active(True)
+        btn.connect("toggled", lambda b, k=key: on_change(k) if b.get_active() else None)
+        box.append(btn)
+        buttons[key] = btn
+    return box, buttons
+
+
+class M3EGroup(Gtk.Box):
+    """Material 3 Expressive grouped tiles container (22px outer / 6px inner corners, 3px gap)."""
+
+    def __init__(self, title: str | None = None):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        if title:
+            lbl = Gtk.Label(label=title, xalign=0)
+            lbl.add_css_class("md3-group-title")
+            self.append(lbl)
+        self.tiles_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        self.append(self.tiles_box)
+        self.tiles: list[Gtk.Box] = []
+
+    def add_tile(self, orientation=Gtk.Orientation.VERTICAL, spacing: int = 6) -> Gtk.Box:
+        tile = Gtk.Box(orientation=orientation, spacing=spacing)
+        tile.add_css_class("m3e-item")
+        self.tiles_box.append(tile)
+        self.tiles.append(tile)
+        self.sync_corners()
+        return tile
+
+    def sync_corners(self):
+        visible = [t for t in self.tiles if t.get_visible()]
+        for t in self.tiles:
+            t.remove_css_class("first")
+            t.remove_css_class("last")
+            t.remove_css_class("single")
+        if len(visible) == 1:
+            visible[0].add_css_class("single")
+        elif len(visible) > 1:
+            visible[0].add_css_class("first")
+            visible[-1].add_css_class("last")
+
+
+def make_sep() -> Gtk.Box:
+    sep = Gtk.Box()
+    sep.add_css_class("md3-sep")
+    return sep
+
+
+class FastClickerWindow(Adw.ApplicationWindow):
+    def __init__(self, app: "FastClickerApp"):
+        super().__init__(application=app, title="VeloClick")
+        self.app = app
+        self.cfg = load_config()
+        self.proc: subprocess.Popen | None = None
+        self.reader_thread: threading.Thread | None = None
+        self.capture_stop: threading.Event | None = None
+        self._restart_timer_id: int | None = None
+        self._suppress_signals = False
+        self._force_quit = False
+        self.is_armed = False
+        self.is_clicking = False
+        self.current_page = "main"
+        self._draft_macro_key = 17  # W
+        self._draft_macro_mod = 0
+
+        # Allow free window resizing by user (mouse edges / Win+RMB)
+        self.set_resizable(True)
+        self.set_size_request(340, 420)
+        self.add_css_class("md3-window")
+        self._apply_theme(resize_window=True)
+
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.set_content(root)
+
+        # HeaderBar
+        header = Adw.HeaderBar()
+        header.add_css_class("md3-header")
+
+        self.nav_btn = Gtk.Button(icon_name="emblem-system-symbolic")
+        self.nav_btn.add_css_class("md3-icon-btn")
+        self.nav_btn.set_tooltip_text("Оформление и настройки")
+        self.nav_btn.connect("clicked", self._on_toggle_settings_page)
+        header.pack_start(self.nav_btn)
+
+        self.tray_hide_btn = Gtk.Button(icon_name="window-minimize-symbolic")
+        self.tray_hide_btn.add_css_class("md3-icon-btn")
+        self.tray_hide_btn.set_tooltip_text("Свернуть в трей")
+        self.tray_hide_btn.connect("clicked", lambda _b: self.hide_to_tray())
+        header.pack_end(self.tray_hide_btn)
+
+        self.header_title = Gtk.Label(label="VeloClick")
+        self.header_title.add_css_class("md3-title")
+        header.set_title_widget(self.header_title)
+        root.append(header)
+
+        # Stack: main vs settings
+        self.stack = Adw.ViewStack()
+        self.stack.set_vexpand(True)
+        root.append(self.stack)
+
+        self.stack.add_named(self._build_main_page(), "main")
+        self.stack.add_named(self._build_settings_page(), "settings")
+        self.stack.set_visible_child_name("main")
+
+        # Footer
+        self.footer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.footer.set_margin_start(14)
+        self.footer.set_margin_end(14)
+        self.footer.set_margin_top(6)
+        self.footer.set_margin_bottom(12)
+
+        self.action_btn = Gtk.Button()
+        self.action_btn.add_css_class("md3-primary-btn")
+        self.action_btn.set_hexpand(True)
+        self.action_btn.connect("clicked", self._on_toggle_arm)
+        self.footer.append(self.action_btn)
+        root.append(self.footer)
+
+        self._rebuild_profile_chips()
+        self._rebuild_preset_chips()
+        self._rebuild_macro_list()
+        self._update_cps_badge()
+        self._update_visibility()
+        self._update_ui_state()
+
+        self.tray = TrayController({
+            "toggle_window": self.toggle_window_visibility,
+            "is_window_visible": self.get_visible,
+            "toggle_arm": lambda: self._on_toggle_arm(None),
+            "get_status_info": self._get_tray_status_info,
+            "get_profiles": self._get_tray_profiles,
+            "select_profile": self.apply_profile,
+            "set_quick_interval": self._set_quick_interval,
+            "set_quick_action": self._set_quick_action,
+            "quit_app": self.quit_completely,
+        })
+
+        GLib.idle_add(self.set_focus, None)
+        GLib.timeout_add(120, self._float_and_center_in_hyprland)
+        if self.cfg.get("auto_arm", True):
+            GLib.idle_add(self._start_backend)
+
+        self.connect("close-request", self._on_close_request)
+
+    def _float_and_center_in_hyprland(self):
+        if not IS_HYPRLAND:
+            return False
+        try:
+            out = subprocess.check_output(["hyprctl", "clients", "-j"], text=True, timeout=1.0)
+            win = next((c for c in json.loads(out) if c.get("class") == APP_ID), None)
+            if not win or win.get("floating"):
+                return False
+            addr = f"address:{win['address']}"
+            scale = float(self.cfg.get("ui_scale", 1.0))
+            w = int(round(460 * scale))
+            h = min(int(round(840 * scale)), 980)
+            lua = (
+                f'hl.dispatch(hl.dsp.window.float({{ floating = true, window = "{addr}" }})); '
+                f'hl.dispatch(hl.dsp.window.resize({{ x = {w}, y = {h}, window = "{addr}" }})); '
+                f'hl.dispatch(hl.dsp.window.center())'
+            )
+            subprocess.run(["hyprctl", "eval", lua], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.0)
+        except Exception:
+            pass
+        return False
+
+    # ---------------- HELPERS ----------------
+
+    def _make_group(self, title: str | None = None) -> tuple[Gtk.Box, Gtk.Box]:
+        wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        if title:
+            lbl = Gtk.Label(label=title, xalign=0)
+            lbl.add_css_class("md3-group-title")
+            wrap.append(lbl)
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        card.add_css_class("md3-card")
+        wrap.append(card)
+        return wrap, card
+
+    # ---------------- MAIN PAGE ----------------
+
+    def _build_main_page(self) -> Gtk.Widget:
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        body.set_margin_start(16)
+        body.set_margin_end(16)
+        body.set_margin_top(4)
+        body.set_margin_bottom(12)
+        scroll.set_child(body)
+
+        self._m3e_groups: list[M3EGroup] = []
+
+        # 1. Hero Status Card
+        self.status_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        self.status_bar.add_css_class("md3-status-bar")
+
+        self.status_dot = Gtk.Box()
+        self.status_dot.add_css_class("md3-dot")
+        self.status_dot.set_valign(Gtk.Align.CENTER)
+        self.status_bar.append(self.status_dot)
+
+        status_text_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        status_text_box.set_hexpand(True)
+        self.status_title = Gtk.Label(label="Остановлен", xalign=0)
+        self.status_title.add_css_class("md3-status-title")
+        self.status_sub = Gtk.Label(label="", xalign=0)
+        self.status_sub.add_css_class("md3-status-sub")
+        status_text_box.append(self.status_title)
+        status_text_box.append(self.status_sub)
+        self.status_bar.append(status_text_box)
+
+        stats_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        stats_box.set_valign(Gtk.Align.CENTER)
+        self.clicks_lbl = Gtk.Label(label="0", xalign=1)
+        self.clicks_lbl.add_css_class("md3-counter")
+        self.timer_lbl = Gtk.Label(label="0.0 с", xalign=1)
+        self.timer_lbl.add_css_class("md3-status-sub")
+        self.timer_lbl.add_css_class("md3-mono")
+        stats_box.append(self.clicks_lbl)
+        stats_box.append(self.timer_lbl)
+        self.status_bar.append(stats_box)
+
+        reset_btn = Gtk.Button(icon_name="view-refresh-symbolic")
+        reset_btn.add_css_class("md3-icon-btn")
+        reset_btn.set_valign(Gtk.Align.CENTER)
+        reset_btn.set_tooltip_text("Сбросить счётчик")
+        reset_btn.connect("clicked", self._on_reset_counter)
+        self.status_bar.append(reset_btn)
+        body.append(self.status_bar)
+
+        # 2. Profiles pill strip
+        prof_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        prof_scroll = Gtk.ScrolledWindow()
+        prof_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+        prof_scroll.set_hexpand(True)
+        self.profiles_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        prof_scroll.set_child(self.profiles_box)
+        prof_row.append(prof_scroll)
+
+        add_prof_btn = Gtk.Button(icon_name="list-add-symbolic")
+        add_prof_btn.add_css_class("md3-chip")
+        add_prof_btn.set_tooltip_text("Сохранить профиль")
+        add_prof_btn.connect("clicked", self._on_save_profile_prompt)
+        prof_row.append(add_prof_btn)
+
+        self.del_prof_btn = Gtk.Button(icon_name="user-trash-symbolic")
+        self.del_prof_btn.add_css_class("md3-chip")
+        self.del_prof_btn.set_tooltip_text("Удалить профиль")
+        self.del_prof_btn.connect("clicked", self._on_delete_profile)
+        prof_row.append(self.del_prof_btn)
+        body.append(prof_row)
+
+        self.new_prof_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.new_prof_entry = Gtk.Entry()
+        self.new_prof_entry.add_css_class("md3-entry")
+        self.new_prof_entry.set_placeholder_text("Название профиля...")
+        self.new_prof_entry.set_hexpand(True)
+        self.new_prof_entry.connect("activate", self._on_confirm_save_profile)
+        self.new_prof_row.append(self.new_prof_entry)
+        save_ok = Gtk.Button(label="Сохранить")
+        save_ok.add_css_class("md3-tonal-btn")
+        save_ok.connect("clicked", self._on_confirm_save_profile)
+        self.new_prof_row.append(save_ok)
+        save_cancel = Gtk.Button(icon_name="window-close-symbolic")
+        save_cancel.add_css_class("md3-icon-btn")
+        save_cancel.connect("clicked", lambda _b: self.new_prof_row.set_visible(False))
+        self.new_prof_row.append(save_cancel)
+        self.new_prof_row.set_visible(False)
+        body.append(self.new_prof_row)
+
+        # 3. Mode navigation capsule
+        tabs_box, self.action_type_buttons = make_segmented(
+            [("mouse", "Мышь"), ("keyboard", "Клавиатура"), ("macro", "Макрос")],
+            self.cfg.get("action_type", "mouse"),
+            self._on_action_type_changed,
+            css_class="md3-tabs",
+        )
+        body.append(tabs_box)
+
+        # --- MOUSE M3E GROUP ---
+        self.mouse_group = M3EGroup("Мышь")
+        self._m3e_groups.append(self.mouse_group)
+
+        t_mbtn = self.mouse_group.add_tile(Gtk.Orientation.VERTICAL, spacing=6)
+        cur_btn = self.cfg.get("button", "left")
+        main_btn = "middle" if cur_btn in ("middle", "scroll-up", "scroll-down") else cur_btn
+        seg_mbtn, self.mouse_main_buttons = make_segmented(
+            [("left", "Левая"), ("right", "Правая"), ("middle", "Средняя")],
+            main_btn,
+            self._on_main_mouse_button_changed,
+        )
+        t_mbtn.append(seg_mbtn)
+
+        # Shown ONLY when Middle mouse button is selected
+        self.middle_action_tile = self.mouse_group.add_tile(Gtk.Orientation.VERTICAL, spacing=6)
+        mid_lbl = Gtk.Label(label="Действие средней кнопки / колеса", xalign=0)
+        mid_lbl.add_css_class("md3-field-hint")
+        self.middle_action_tile.append(mid_lbl)
+        mid_init = cur_btn if cur_btn in ("middle", "scroll-up", "scroll-down") else "middle"
+        seg_mid, self.middle_mode_buttons = make_segmented(
+            [("middle", "Клик СКМ"), ("scroll-up", "Колесо ↑"), ("scroll-down", "Колесо ↓")],
+            mid_init,
+            self._on_middle_mode_changed,
+        )
+        self.middle_action_tile.append(seg_mid)
+
+        self.mouse_type_wrap = self.mouse_group.add_tile(Gtk.Orientation.HORIZONTAL, spacing=12)
+        lbl_type = Gtk.Label(label="Тип клика", xalign=0)
+        lbl_type.add_css_class("md3-field-label")
+        lbl_type.set_hexpand(True)
+        self.mouse_type_wrap.append(lbl_type)
+        seg_type, self.click_type_buttons = make_segmented(
+            [("single", "Одиночный"), ("double", "Двойной")],
+            "double" if self.cfg["double_click"] else "single",
+            self._on_click_type_changed,
+        )
+        seg_type.set_size_request(210, -1)
+        self.mouse_type_wrap.append(seg_type)
+
+        t_pos = self.mouse_group.add_tile(Gtk.Orientation.VERTICAL, spacing=8)
+        seg_pos, self.pos_mode_buttons = make_segmented(
+            [("cursor", "Под курсором"), ("fixed", "В одну точку")],
+            self.cfg["pos_mode"],
+            self._on_pos_mode_changed,
+        )
+        t_pos.append(seg_pos)
+
+        self.coords_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        sw, sh = get_screen_size()
+        for axis, key_name, limit in [("X", "pos_x", sw), ("Y", "pos_y", sh)]:
+            lbl_a = Gtk.Label(label=axis)
+            lbl_a.add_css_class("md3-field-hint")
+            self.coords_row.append(lbl_a)
+            adj = Gtk.Adjustment(value=self.cfg[key_name], lower=0, upper=max(limit - 1, 3840), step_increment=1, page_increment=50)
+            sp = Gtk.SpinButton(adjustment=adj, climb_rate=1.0, digits=0)
+            sp.add_css_class("md3-spin")
+            sp.set_width_chars(5)
+            sp.connect("value-changed", self._on_setting_changed)
+            self.coords_row.append(sp)
+            if axis == "X":
+                self.x_spin = sp
+            else:
+                self.y_spin = sp
+        self.pick_btn = Gtk.Button(label="Указать")
+        self.pick_btn.add_css_class("md3-tonal-btn")
+        self.pick_btn.set_hexpand(True)
+        self.pick_btn.connect("clicked", self._on_pick_point)
+        self.coords_row.append(self.pick_btn)
+        t_pos.append(self.coords_row)
+        body.append(self.mouse_group)
+
+        # --- KEYBOARD M3E GROUP ---
+        self.kbd_group = M3EGroup("Клавиатура")
+        self._m3e_groups.append(self.kbd_group)
+
+        t_km = self.kbd_group.add_tile(Gtk.Orientation.VERTICAL, spacing=6)
+        seg_kmode, self.kbd_mode_buttons = make_segmented(
+            [("tap", "Нажимать"), ("hold", "Зажать"), ("text", "Текст / Спам")],
+            self.cfg.get("kbd_mode", "tap"),
+            self._on_kbd_mode_changed,
+        )
+        t_km.append(seg_kmode)
+
+        self.kbd_key_wrap = self.kbd_group.add_tile(Gtk.Orientation.HORIZONTAL, spacing=12)
+        lbl_tkey = Gtk.Label(label="Клавиша или комбинация", xalign=0)
+        lbl_tkey.add_css_class("md3-field-label")
+        lbl_tkey.set_hexpand(True)
+        self.kbd_key_wrap.append(lbl_tkey)
+        self.target_key_btn = Gtk.Button(
+            label=key_label(self.cfg.get("target_key_code", 57), self.cfg.get("target_key_mod", 0))
+        )
+        self.target_key_btn.add_css_class("md3-tonal-btn")
+        self.target_key_btn.add_css_class("md3-mono")
+        self.target_key_btn.set_size_request(136, -1)
+        self.target_key_btn.connect("clicked", self._on_bind_target_key)
+        self.kbd_key_wrap.append(self.target_key_btn)
+
+        self.kbd_hold_sec_wrap = self.kbd_group.add_tile(Gtk.Orientation.HORIZONTAL, spacing=12)
+        hsec_lbl_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
+        hsec_lbl_box.set_hexpand(True)
+        l1 = Gtk.Label(label="Удержание клавиши (сек)", xalign=0)
+        l1.add_css_class("md3-field-label")
+        l2 = Gtk.Label(label="0 = моментальное нажатие", xalign=0)
+        l2.add_css_class("md3-field-hint")
+        hsec_lbl_box.append(l1)
+        hsec_lbl_box.append(l2)
+        self.kbd_hold_sec_wrap.append(hsec_lbl_box)
+        self.kbd_hold_spin = Gtk.SpinButton(
+            adjustment=Gtk.Adjustment(value=self.cfg.get("kbd_hold_sec", 0.0), lower=0.0, upper=300.0, step_increment=0.1, page_increment=1.0),
+            climb_rate=1.0, digits=2,
+        )
+        self.kbd_hold_spin.add_css_class("md3-spin")
+        self.kbd_hold_spin.set_width_chars(6)
+        self.kbd_hold_spin.connect("value-changed", self._on_setting_changed)
+        self.kbd_hold_sec_wrap.append(self.kbd_hold_spin)
+
+        self.kbd_text_wrap = self.kbd_group.add_tile(Gtk.Orientation.VERTICAL, spacing=8)
+        self.spam_entry = Gtk.Entry()
+        self.spam_entry.add_css_class("md3-entry")
+        self.spam_entry.set_placeholder_text("Текст для отправки (например: да)")
+        self.spam_entry.set_text(self.cfg.get("spam_text", "да"))
+        self.spam_entry.connect("changed", self._on_setting_changed)
+        self.kbd_text_wrap.append(self.spam_entry)
+
+        enter_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        lbl_ent = Gtk.Label(label="Нажимать Enter после текста", xalign=0)
+        lbl_ent.add_css_class("md3-field-label")
+        lbl_ent.set_hexpand(True)
+        self.spam_enter_sw = Gtk.Switch()
+        self.spam_enter_sw.add_css_class("md3-switch")
+        self.spam_enter_sw.set_active(bool(self.cfg.get("spam_enter", True)))
+        self.spam_enter_sw.set_valign(Gtk.Align.CENTER)
+        self.spam_enter_sw.connect("state-set", self._on_spam_enter_toggled)
+        enter_row.append(lbl_ent)
+        enter_row.append(self.spam_enter_sw)
+        self.kbd_text_wrap.append(enter_row)
+        body.append(self.kbd_group)
+
+        # --- MACRO M3E GROUP ---
+        self.macro_group = M3EGroup("Цепочка действий")
+        self._m3e_groups.append(self.macro_group)
+
+        t_mlist = self.macro_group.add_tile(Gtk.Orientation.VERTICAL, spacing=6)
+        self.macro_list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+        t_mlist.append(self.macro_list_box)
+
+        t_madd = self.macro_group.add_tile(Gtk.Orientation.VERTICAL, spacing=8)
+        add_k_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.macro_key_pick_btn = Gtk.Button(label=key_label(self._draft_macro_key, self._draft_macro_mod))
+        self.macro_key_pick_btn.add_css_class("md3-chip")
+        self.macro_key_pick_btn.add_css_class("md3-mono")
+        self.macro_key_pick_btn.connect("clicked", self._on_pick_macro_key)
+        add_k_row.append(self.macro_key_pick_btn)
+        lbl_mh = Gtk.Label(label="сек:")
+        lbl_mh.add_css_class("md3-field-hint")
+        add_k_row.append(lbl_mh)
+        self.macro_hold_spin = Gtk.SpinButton(
+            adjustment=Gtk.Adjustment(value=0.05, lower=0.01, upper=300.0, step_increment=0.1, page_increment=1.0),
+            climb_rate=1.0, digits=2,
+        )
+        self.macro_hold_spin.add_css_class("md3-spin")
+        self.macro_hold_spin.set_width_chars(5)
+        add_k_row.append(self.macro_hold_spin)
+        btn_add_k = Gtk.Button(label="+ Клавиша")
+        btn_add_k.add_css_class("md3-tonal-btn")
+        btn_add_k.set_hexpand(True)
+        btn_add_k.connect("clicked", self._on_add_macro_key)
+        add_k_row.append(btn_add_k)
+        t_madd.append(add_k_row)
+
+        add_t_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.macro_text_entry = Gtk.Entry()
+        self.macro_text_entry.add_css_class("md3-entry")
+        self.macro_text_entry.set_placeholder_text("Текст (напр. да)")
+        self.macro_text_entry.set_hexpand(True)
+        add_t_row.append(self.macro_text_entry)
+        btn_add_t = Gtk.Button(label="+ Текст+Enter")
+        btn_add_t.add_css_class("md3-tonal-btn")
+        btn_add_t.connect("clicked", lambda _b: self._on_add_macro_text(True))
+        add_t_row.append(btn_add_t)
+        t_madd.append(add_t_row)
+
+        add_m_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        for lbl, mbtn in [("+ ЛКМ", "left"), ("+ ПКМ", "right"), ("+ Скролл", "scroll-down")]:
+            b = Gtk.Button(label=lbl)
+            b.add_css_class("md3-chip")
+            b.connect("clicked", lambda _b, mb=mbtn: self._on_add_macro_mouse(mb))
+            add_m_row.append(b)
+        self.macro_wait_spin = Gtk.SpinButton(
+            adjustment=Gtk.Adjustment(value=0.5, lower=0.05, upper=300.0, step_increment=0.1, page_increment=1.0),
+            climb_rate=1.0, digits=2,
+        )
+        self.macro_wait_spin.add_css_class("md3-spin")
+        self.macro_wait_spin.set_width_chars(5)
+        add_m_row.append(self.macro_wait_spin)
+        btn_add_w = Gtk.Button(label="+ Пауза")
+        btn_add_w.add_css_class("md3-chip")
+        btn_add_w.set_hexpand(True)
+        btn_add_w.connect("clicked", self._on_add_macro_wait)
+        add_m_row.append(btn_add_w)
+        t_madd.append(add_m_row)
+        body.append(self.macro_group)
+
+        # --- BACKGROUND WINDOW LOCK M3E GROUP ---
+        self.win_lock_group = M3EGroup("Работа в фоне")
+        self._m3e_groups.append(self.win_lock_group)
+        t_wl = self.win_lock_group.add_tile(Gtk.Orientation.VERTICAL, spacing=6)
+        seg_wl, self.win_lock_buttons = make_segmented(
+            [("off", "Активное"), ("auto", "По хоткею"), ("specific", "Выбрать окно")],
+            self.cfg.get("win_lock_mode", "auto"),
+            self._on_win_lock_mode_changed,
+        )
+        t_wl.append(seg_wl)
+        self.win_lock_hint = Gtk.Label(
+            label="Нажмите хоткей в нужном окне — оно закрепится в фоне, пока вы работаете в другом",
+            xalign=0, wrap=True,
+        )
+        self.win_lock_hint.add_css_class("md3-field-hint")
+        t_wl.append(self.win_lock_hint)
+
+        self.win_picker_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self._win_items: list[tuple[str, str]] = []
+        self.win_dropdown = Gtk.DropDown.new_from_strings(["Нажмите ↻ для списка окон"])
+        self.win_dropdown.set_hexpand(True)
+        self.win_dropdown.connect("notify::selected", self._on_win_dropdown_changed)
+        self.win_picker_row.append(self.win_dropdown)
+        refresh_win_btn = Gtk.Button(icon_name="view-refresh-symbolic")
+        refresh_win_btn.add_css_class("md3-chip")
+        refresh_win_btn.connect("clicked", lambda _b: self._refresh_window_list())
+        self.win_picker_row.append(refresh_win_btn)
+        t_wl.append(self.win_picker_row)
+        body.append(self.win_lock_group)
+
+        # --- INTERVAL M3E GROUP ---
+        self.speed_group = M3EGroup("Интервал")
+        self._m3e_groups.append(self.speed_group)
+
+        t_int = self.speed_group.add_tile(Gtk.Orientation.VERTICAL, spacing=8)
+        unit_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.unit_seg, self.unit_buttons = make_segmented(
+            [("ms", "мс"), ("s", "сек"), ("min", "мин")],
+            self.cfg.get("interval_unit", "ms"),
+            self._on_unit_changed,
+        )
+        self.unit_seg.set_size_request(156, -1)
+        unit_row.append(self.unit_seg)
+
+        self.cps_badge = Gtk.Label(label="100 CPS")
+        self.cps_badge.add_css_class("md3-cps-badge")
+        self.cps_badge.set_valign(Gtk.Align.CENTER)
+        self.cps_badge.set_hexpand(True)
+        self.cps_badge.set_halign(Gtk.Align.CENTER)
+        unit_row.append(self.cps_badge)
+
+        self.interval_spin = Gtk.SpinButton(
+            adjustment=Gtk.Adjustment(value=self.cfg["interval_value"], lower=0.0, upper=60000.0, step_increment=1.0, page_increment=10.0),
+            climb_rate=1.0, digits=1,
+        )
+        self.interval_spin.add_css_class("md3-spin")
+        self.interval_spin.set_width_chars(6)
+        self.interval_spin.connect("value-changed", self._on_interval_changed)
+        unit_row.append(self.interval_spin)
+        t_int.append(unit_row)
+
+        self.preset_chips_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        t_int.append(self.preset_chips_row)
+
+        self.jitter_wrap = self.speed_group.add_tile(Gtk.Orientation.HORIZONTAL, spacing=12)
+        lbl_jit = Gtk.Label(label="Случайный разброс (±мс)", xalign=0)
+        lbl_jit.add_css_class("md3-field-label")
+        lbl_jit.set_hexpand(True)
+        self.jitter_wrap.append(lbl_jit)
+        self.jitter_spin = Gtk.SpinButton(
+            adjustment=Gtk.Adjustment(value=self.cfg["jitter_ms"], lower=0.0, upper=10000.0, step_increment=1.0, page_increment=10.0),
+            climb_rate=1.0, digits=1,
+        )
+        self.jitter_spin.add_css_class("md3-spin")
+        self.jitter_spin.set_width_chars(6)
+        self.jitter_spin.connect("value-changed", self._on_setting_changed)
+        self.jitter_wrap.append(self.jitter_spin)
+        body.append(self.speed_group)
+
+        # --- DURATION & HOTKEY M3E GROUP ---
+        dh_group = M3EGroup("Длительность и запуск")
+        self._m3e_groups.append(dh_group)
+
+        t_lim = dh_group.add_tile(Gtk.Orientation.VERTICAL, spacing=8)
+        seg_limit, self.limit_buttons = make_segmented(
+            [("infinite", "Бесконечно"), ("seconds", "Секунды"), ("clicks", "Повторы")],
+            self.cfg["limit_mode"],
+            self._on_limit_mode_changed,
+        )
+        t_lim.append(seg_limit)
+
+        self.sec_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        lbl_sec = Gtk.Label(label="Остановить через (сек)", xalign=0)
+        lbl_sec.add_css_class("md3-field-label")
+        lbl_sec.set_hexpand(True)
+        self.sec_row.append(lbl_sec)
+        self.sec_spin = Gtk.SpinButton(
+            adjustment=Gtk.Adjustment(value=self.cfg["duration_sec"], lower=0.1, upper=86400.0, step_increment=1.0, page_increment=10.0),
+            climb_rate=1.0, digits=1,
+        )
+        self.sec_spin.add_css_class("md3-spin")
+        self.sec_spin.set_width_chars(6)
+        self.sec_spin.connect("value-changed", self._on_setting_changed)
+        self.sec_row.append(self.sec_spin)
+        t_lim.append(self.sec_row)
+
+        self.cnt_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        lbl_cnt = Gtk.Label(label="Количество повторов", xalign=0)
+        lbl_cnt.add_css_class("md3-field-label")
+        lbl_cnt.set_hexpand(True)
+        self.cnt_row.append(lbl_cnt)
+        self.cnt_spin = Gtk.SpinButton(
+            adjustment=Gtk.Adjustment(value=self.cfg["max_clicks"], lower=1, upper=10000000, step_increment=10, page_increment=100),
+            climb_rate=1.0, digits=0,
+        )
+        self.cnt_spin.add_css_class("md3-spin")
+        self.cnt_spin.set_width_chars(6)
+        self.cnt_spin.connect("value-changed", self._on_setting_changed)
+        self.cnt_row.append(self.cnt_spin)
+        t_lim.append(self.cnt_row)
+
+        t_hk = dh_group.add_tile(Gtk.Orientation.HORIZONTAL, spacing=12)
+        lbl_hk = Gtk.Label(label="Горячая клавиша", xalign=0)
+        lbl_hk.add_css_class("md3-field-label")
+        lbl_hk.set_hexpand(True)
+        t_hk.append(lbl_hk)
+        self.hotkey_btn = Gtk.Button(label=key_label(self.cfg["hotkey_code"], self.cfg.get("hotkey_mod", 0)))
+        self.hotkey_btn.add_css_class("md3-tonal-btn")
+        self.hotkey_btn.add_css_class("md3-mono")
+        self.hotkey_btn.set_size_request(136, -1)
+        self.hotkey_btn.connect("clicked", self._on_bind_hotkey)
+        t_hk.append(self.hotkey_btn)
+
+        t_act = dh_group.add_tile(Gtk.Orientation.HORIZONTAL, spacing=12)
+        lbl_mode = Gtk.Label(label="Активация", xalign=0)
+        lbl_mode.add_css_class("md3-field-label")
+        lbl_mode.set_hexpand(True)
+        t_act.append(lbl_mode)
+        seg_mode, self.trigger_mode_buttons = make_segmented(
+            [("toggle", "Переключение"), ("hold", "Удержание")],
+            self.cfg["trigger_mode"],
+            self._on_trigger_mode_changed,
+        )
+        seg_mode.set_size_request(210, -1)
+        t_act.append(seg_mode)
+        body.append(dh_group)
+
+        return scroll
+
+    # ---------------- SETTINGS PAGE ----------------
+
+    def _build_settings_page(self) -> Gtk.Widget:
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        body.set_margin_start(16)
+        body.set_margin_end(16)
+        body.set_margin_top(4)
+        body.set_margin_bottom(16)
+        scroll.set_child(body)
+
+        pal_grp = M3EGroup("Цвет и тема")
+        t_sw = pal_grp.add_tile(Gtk.Orientation.HORIZONTAL, spacing=10)
+        t_sw.set_halign(Gtk.Align.FILL)
+        swatch_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        swatch_row.set_halign(Gtk.Align.CENTER)
+        swatch_row.set_hexpand(True)
+
+        self.swatch_buttons: dict[str, Gtk.Button] = {}
+        for key, info in PALETTES.items():
+            btn = Gtk.Button()
+            btn.add_css_class("md3-swatch")
+            btn.set_tooltip_text(info["name"])
+            prov = Gtk.CssProvider()
+            prov.load_from_string(f"button {{ background-color: {info['swatch']}; background-image: none; }}")
+            btn.get_style_context().add_provider(prov, Gtk.STYLE_PROVIDER_PRIORITY_USER)
+            if key == self.cfg.get("palette", "slate"):
+                btn.add_css_class("selected")
+            btn.connect("clicked", lambda _b, k=key: self._on_palette_changed(k))
+            swatch_row.append(btn)
+            self.swatch_buttons[key] = btn
+        t_sw.append(swatch_row)
+
+        t_th = pal_grp.add_tile(Gtk.Orientation.VERTICAL, spacing=4)
+        seg_theme, _ = make_segmented(
+            [("dark", "Тёмная"), ("amoled", "AMOLED"), ("light", "Светлая")],
+            self.cfg.get("theme_mode", "dark"),
+            self._on_theme_mode_changed,
+        )
+        t_th.append(seg_theme)
+
+        t_gl = pal_grp.add_tile(Gtk.Orientation.HORIZONTAL, spacing=12)
+        gl_lbl = Gtk.Label(label="Эффект стекла (Liquid Glass)", xalign=0)
+        gl_lbl.add_css_class("md3-field-label")
+        gl_lbl.set_hexpand(True)
+        gl_sw = Gtk.Switch()
+        gl_sw.add_css_class("md3-switch")
+        gl_sw.set_active(bool(self.cfg.get("glass_mode", False)))
+        gl_sw.set_valign(Gtk.Align.CENTER)
+        gl_sw.connect("state-set", self._on_glass_mode_changed)
+        t_gl.append(gl_lbl)
+        t_gl.append(gl_sw)
+
+        t_op = pal_grp.add_tile(Gtk.Orientation.VERTICAL, spacing=6)
+        lbl_op = Gtk.Label(label="Прозрачность окна", xalign=0)
+        lbl_op.add_css_class("md3-field-hint")
+        t_op.append(lbl_op)
+        seg_op, _ = make_segmented(
+            [("1.0", "100%"), ("0.92", "92%"), ("0.85", "85%"), ("0.75", "75%"), ("0.65", "65%")],
+            str(self.cfg.get("window_opacity", 1.0)),
+            self._on_opacity_changed,
+        )
+        t_op.append(seg_op)
+        body.append(pal_grp)
+
+        lay_grp = M3EGroup("Масштаб и геометрия")
+        t_sc = lay_grp.add_tile(Gtk.Orientation.VERTICAL, spacing=6)
+        lbl_sc = Gtk.Label(label="Масштаб текста и элементов", xalign=0)
+        lbl_sc.add_css_class("md3-field-hint")
+        t_sc.append(lbl_sc)
+        seg_scale, _ = make_segmented(
+            [("0.85", "85%"), ("0.95", "95%"), ("1.0", "100%"), ("1.1", "110%"), ("1.2", "120%")],
+            str(self.cfg.get("ui_scale", 1.0)),
+            self._on_scale_changed,
+        )
+        t_sc.append(seg_scale)
+
+        t_rad = lay_grp.add_tile(Gtk.Orientation.VERTICAL, spacing=6)
+        lbl_rad = Gtk.Label(label="Мягкость скруглений", xalign=0)
+        lbl_rad.add_css_class("md3-field-hint")
+        t_rad.append(lbl_rad)
+        seg_rad, _ = make_segmented(
+            [("14", "Умеренно"), ("22", "Мягко"), ("28", "Максимум")],
+            str(self.cfg.get("corner_radius", 22)),
+            self._on_radius_changed,
+        )
+        t_rad.append(seg_rad)
+
+        t_den = lay_grp.add_tile(Gtk.Orientation.VERTICAL, spacing=6)
+        lbl_den = Gtk.Label(label="Плотность отступов", xalign=0)
+        lbl_den.add_css_class("md3-field-hint")
+        t_den.append(lbl_den)
+        seg_den, _ = make_segmented(
+            [("compact", "Компакт"), ("normal", "Обычная"), ("comfortable", "Простор")],
+            self.cfg.get("density", "normal"),
+            self._on_density_changed,
+        )
+        t_den.append(seg_den)
+        body.append(lay_grp)
+
+        beh_grp = M3EGroup("Поведение и трей")
+        for label, cfg_key in [
+            ("Общая горячая клавиша для всех профилей", "global_hotkey"),
+            ("Сворачивать в трей при закрытии", "close_to_tray"),
+            ("Авто-включение слушателя при старте", "auto_arm"),
+            ("Уведомления при запуске / паузе", "notify_on_toggle"),
+            ("Звуковой сигнал при запуске / паузе", "sound_on_toggle"),
+        ]:
+            tile = beh_grp.add_tile(Gtk.Orientation.HORIZONTAL, spacing=12)
+            lbl = Gtk.Label(label=label, xalign=0)
+            lbl.add_css_class("md3-field-label")
+            lbl.set_hexpand(True)
+            sw = Gtk.Switch()
+            sw.add_css_class("md3-switch")
+            sw.set_active(bool(self.cfg.get(cfg_key, False)))
+            sw.set_valign(Gtk.Align.CENTER)
+            sw.connect("state-set", lambda _w, state, k=cfg_key: self._on_bool_setting(k, state))
+            tile.append(lbl)
+            tile.append(sw)
+        body.append(beh_grp)
+
+        quit_btn = Gtk.Button(label="Выйти из программы полностью")
+        quit_btn.add_css_class("md3-primary-btn")
+        quit_btn.add_css_class("stop")
+        quit_btn.set_margin_top(6)
+        quit_btn.connect("clicked", lambda _b: self.quit_completely())
+        body.append(quit_btn)
+
+        return scroll
+
+    # ---------------- MACRO LIST ----------------
+
+    def _rebuild_macro_list(self):
+        while child := self.macro_list_box.get_first_child():
+            self.macro_list_box.remove(child)
+        steps = self.cfg.get("macro_steps", [])
+        if not steps:
+            empty = Gtk.Label(label="Добавьте шаги ниже — они выполнятся по порядку", xalign=0)
+            empty.add_css_class("md3-field-hint")
+            self.macro_list_box.append(empty)
+            return
+
+        for idx, st in enumerate(steps):
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            row.add_css_class("md3-step-row")
+
+            kind = st.get("kind")
+            if kind == "key":
+                kn = key_label(int(st.get("code", 57)), int(st.get("mod", 0)))
+                sec = float(st.get("sec", 0.05))
+                desc = f"{idx + 1}. Клавиша {kn}  ({sec:.2f} с)"
+            elif kind == "text":
+                t = st.get("text", "")
+                ent = " + Enter" if st.get("enter", True) else ""
+                desc = f"{idx + 1}. Текст «{t}»{ent}"
+            elif kind == "mouse":
+                mb = MOUSE_LABELS.get(st.get("button", "left"), st.get("button", "left"))
+                desc = f"{idx + 1}. Мышь: {mb}"
+            else:
+                sec = float(st.get("sec", 0.5))
+                desc = f"{idx + 1}. Пауза {sec:.2f} с"
+
+            lbl = Gtk.Label(label=desc, xalign=0)
+            lbl.add_css_class("md3-field-label")
+            lbl.set_hexpand(True)
+            lbl.set_ellipsize(3)
+            row.append(lbl)
+
+            if idx > 0:
+                up = Gtk.Button(icon_name="go-up-symbolic")
+                up.add_css_class("md3-icon-btn")
+                up.connect("clicked", lambda _b, i=idx: self._move_macro_step(i, -1))
+                row.append(up)
+            if idx < len(steps) - 1:
+                dn = Gtk.Button(icon_name="go-down-symbolic")
+                dn.add_css_class("md3-icon-btn")
+                dn.connect("clicked", lambda _b, i=idx: self._move_macro_step(i, 1))
+                row.append(dn)
+
+            rm = Gtk.Button(icon_name="window-close-symbolic")
+            rm.add_css_class("md3-icon-btn")
+            rm.connect("clicked", lambda _b, i=idx: self._remove_macro_step(i))
+            row.append(rm)
+            self.macro_list_box.append(row)
+
+    def _move_macro_step(self, idx: int, delta: int):
+        steps = self.cfg.setdefault("macro_steps", [])
+        ni = idx + delta
+        if 0 <= ni < len(steps):
+            steps[idx], steps[ni] = steps[ni], steps[idx]
+            self._rebuild_macro_list()
+            self._on_setting_changed()
+
+    def _remove_macro_step(self, idx: int):
+        steps = self.cfg.setdefault("macro_steps", [])
+        if 0 <= idx < len(steps):
+            steps.pop(idx)
+            self._rebuild_macro_list()
+            self._on_setting_changed()
+
+    def _on_pick_macro_key(self, _btn):
+        self._cancel_capture()
+        self.macro_key_pick_btn.set_label("Нажмите...")
+        self.capture_stop = threading.Event()
+        ev = self.capture_stop
+
+        def worker():
+            time.sleep(0.15)
+            res = capture_evdev_key(ev, accept_lmb=False, keyboard_only=True)
+
+            def done():
+                if res is not None:
+                    self._draft_macro_key, self._draft_macro_mod = res
+                self.macro_key_pick_btn.set_label(key_label(self._draft_macro_key, self._draft_macro_mod))
+
+            GLib.idle_add(done)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_add_macro_key(self, _btn):
+        self.cfg.setdefault("macro_steps", []).append({
+            "kind": "key",
+            "code": self._draft_macro_key,
+            "mod": self._draft_macro_mod,
+            "sec": round(self.macro_hold_spin.get_value(), 2),
+        })
+        self._rebuild_macro_list()
+        self._on_setting_changed()
+
+    def _on_add_macro_text(self, press_enter: bool):
+        txt = self.macro_text_entry.get_text()
+        if not txt:
+            return
+        self.cfg.setdefault("macro_steps", []).append({
+            "kind": "text",
+            "text": txt,
+            "enter": press_enter,
+        })
+        self.macro_text_entry.set_text("")
+        self._rebuild_macro_list()
+        self._on_setting_changed()
+
+    def _on_add_macro_mouse(self, button: str):
+        self.cfg.setdefault("macro_steps", []).append({"kind": "mouse", "button": button})
+        self._rebuild_macro_list()
+        self._on_setting_changed()
+
+    def _on_add_macro_wait(self, _btn):
+        self.cfg.setdefault("macro_steps", []).append({
+            "kind": "wait",
+            "sec": round(self.macro_wait_spin.get_value(), 2),
+        })
+        self._rebuild_macro_list()
+        self._on_setting_changed()
+
+    # ---------------- THEME & SCALE ----------------
+
+    def _apply_theme(self, resize_window: bool = False):
+        mode = self.cfg.get("theme_mode", "dark")
+        style_mgr = Adw.StyleManager.get_default()
+        style_mgr.set_color_scheme(
+            Adw.ColorScheme.FORCE_LIGHT if mode == "light" else Adw.ColorScheme.FORCE_DARK
+        )
+
+        scale = float(self.cfg.get("ui_scale", 1.0))
+        css = build_css(
+            palette_key=self.cfg.get("palette", "slate"),
+            theme_mode=mode,
+            scale=scale,
+            radius=int(self.cfg.get("corner_radius", 22)),
+            density=self.cfg.get("density", "normal"),
+            opacity=float(self.cfg.get("window_opacity", 1.0)),
+            glass_mode=bool(self.cfg.get("glass_mode", False)),
+        )
+        self.app.update_css(css)
+
+        if resize_window:
+            w = int(round(470 * scale))
+            h = int(round(820 * scale))
+            self.set_default_size(w, min(h, 980))
+
+    def _on_palette_changed(self, key: str):
+        self.cfg["palette"] = key
+        for k, btn in self.swatch_buttons.items():
+            if k == key:
+                btn.add_css_class("selected")
+            else:
+                btn.remove_css_class("selected")
+        save_config(self.cfg)
+        self._apply_theme()
+
+    def _on_theme_mode_changed(self, key: str):
+        self.cfg["theme_mode"] = key
+        save_config(self.cfg)
+        self._apply_theme()
+
+    def _on_glass_mode_changed(self, _sw, state: bool):
+        self.cfg["glass_mode"] = bool(state)
+        save_config(self.cfg)
+        self._apply_theme()
+        return False
+
+    def _on_opacity_changed(self, key: str):
+        try:
+            self.cfg["window_opacity"] = float(key)
+        except ValueError:
+            return
+        save_config(self.cfg)
+        self._apply_theme()
+
+    def _on_scale_changed(self, key: str):
+        try:
+            self.cfg["ui_scale"] = float(key)
+        except ValueError:
+            return
+        save_config(self.cfg)
+        self._apply_theme(resize_window=True)
+
+    def _on_radius_changed(self, key: str):
+        try:
+            self.cfg["corner_radius"] = int(key)
+        except ValueError:
+            return
+        save_config(self.cfg)
+        self._apply_theme()
+
+    def _on_density_changed(self, key: str):
+        self.cfg["density"] = key
+        save_config(self.cfg)
+        self._apply_theme()
+
+    def _on_bool_setting(self, key: str, state: bool):
+        self.cfg[key] = bool(state)
+        save_config(self.cfg)
+        return False
+
+    def _on_toggle_settings_page(self, _btn):
+        if self.current_page == "main":
+            self.current_page = "settings"
+            self.stack.set_visible_child_name("settings")
+            self.header_title.set_label("Оформление и настройки")
+            self.nav_btn.set_icon_name("go-previous-symbolic")
+            self.footer.set_visible(False)
+        else:
+            self.current_page = "main"
+            self.stack.set_visible_child_name("main")
+            self.header_title.set_label("VeloClick")
+            self.nav_btn.set_icon_name("emblem-system-symbolic")
+            self.footer.set_visible(True)
+
+    # ---------------- PROFILES ----------------
+
+    def _rebuild_profile_chips(self):
+        while child := self.profiles_box.get_first_child():
+            self.profiles_box.remove(child)
+        active = self.cfg.get("active_profile", "")
+        profs = self.cfg.get("profiles", {})
+        for pname in profs.keys():
+            chip = Gtk.Button(label=pname)
+            chip.add_css_class("md3-chip")
+            if pname == active:
+                chip.add_css_class("active-chip")
+            chip.connect("clicked", lambda _b, n=pname: self.apply_profile(n))
+            self.profiles_box.append(chip)
+        self.del_prof_btn.set_sensitive(len(profs) > 1 and active in profs)
+
+    def _on_save_profile_prompt(self, _btn):
+        self.new_prof_row.set_visible(True)
+        self.new_prof_entry.set_text("")
+        self.new_prof_entry.grab_focus()
+
+    def _on_confirm_save_profile(self, *_args):
+        name = self.new_prof_entry.get_text().strip()
+        if not name:
+            self.new_prof_row.set_visible(False)
+            return
+        self._sync_cfg_from_widgets()
+        snap = {k: self.cfg[k] for k in PROFILE_KEYS if k in self.cfg}
+        self.cfg.setdefault("profiles", {})[name] = snap
+        self.cfg["active_profile"] = name
+        save_config(self.cfg)
+        self.new_prof_row.set_visible(False)
+        self._rebuild_profile_chips()
+        self.tray.refresh()
+
+    def _on_delete_profile(self, _btn):
+        active = self.cfg.get("active_profile", "")
+        profs = self.cfg.get("profiles", {})
+        if active in profs and len(profs) > 1:
+            del profs[active]
+            self.apply_profile(next(iter(profs.keys())))
+
+    def apply_profile(self, name: str):
+        profs = self.cfg.get("profiles", {})
+        if name not in profs:
+            return
+        self._suppress_signals = True
+        try:
+            self.cfg["active_profile"] = name
+            keep_global_hk = bool(self.cfg.get("global_hotkey", False))
+            for k, v in profs[name].items():
+                if k not in PROFILE_KEYS:
+                    continue
+                if keep_global_hk and k in HOTKEY_KEYS:
+                    continue
+                self.cfg[k] = v
+
+            unit = self.cfg.get("interval_unit", "ms")
+            if unit in self.unit_buttons:
+                self.unit_buttons[unit].set_active(True)
+            self.interval_spin.set_value(float(self.cfg.get("interval_value", 10.0)))
+            self.jitter_spin.set_value(float(self.cfg.get("jitter_ms", 0.0)))
+
+            at = self.cfg.get("action_type", "mouse")
+            if at in self.action_type_buttons:
+                self.action_type_buttons[at].set_active(True)
+            btn = self.cfg.get("button", "left")
+            if btn in ("middle", "scroll-up", "scroll-down"):
+                self.mouse_main_buttons["middle"].set_active(True)
+                self.middle_mode_buttons[btn].set_active(True)
+            elif btn in self.mouse_main_buttons:
+                self.mouse_main_buttons[btn].set_active(True)
+            self.click_type_buttons["double" if self.cfg.get("double_click", False) else "single"].set_active(True)
+
+            km = self.cfg.get("kbd_mode", "tap")
+            if km in self.kbd_mode_buttons:
+                self.kbd_mode_buttons[km].set_active(True)
+            self.target_key_btn.set_label(key_label(self.cfg.get("target_key_code", 57), self.cfg.get("target_key_mod", 0)))
+            self.kbd_hold_spin.set_value(float(self.cfg.get("kbd_hold_sec", 0.0)))
+            self.spam_entry.set_text(str(self.cfg.get("spam_text", "да")))
+            self.spam_enter_sw.set_active(bool(self.cfg.get("spam_enter", True)))
+
+            lm = self.cfg.get("limit_mode", "infinite")
+            if lm in self.limit_buttons:
+                self.limit_buttons[lm].set_active(True)
+            self.sec_spin.set_value(float(self.cfg.get("duration_sec", 10.0)))
+            self.cnt_spin.set_value(int(self.cfg.get("max_clicks", 500)))
+
+            pm = self.cfg.get("pos_mode", "cursor")
+            if pm in self.pos_mode_buttons:
+                self.pos_mode_buttons[pm].set_active(True)
+            self.x_spin.set_value(int(self.cfg.get("pos_x", 960)))
+            self.y_spin.set_value(int(self.cfg.get("pos_y", 540)))
+
+            self.hotkey_btn.set_label(key_label(self.cfg["hotkey_code"], self.cfg.get("hotkey_mod", 0)))
+            tm = self.cfg.get("trigger_mode", "toggle")
+            if tm in self.trigger_mode_buttons:
+                self.trigger_mode_buttons[tm].set_active(True)
+        finally:
+            self._suppress_signals = False
+
+        self._rebuild_preset_chips()
+        self._rebuild_profile_chips()
+        self._rebuild_macro_list()
+        self._update_cps_badge()
+        self._update_visibility()
+        self._on_setting_changed()
+
+    # ---------------- PRESETS & VISIBILITY ----------------
+
+    def _rebuild_preset_chips(self):
+        while child := self.preset_chips_row.get_first_child():
+            self.preset_chips_row.remove(child)
+        unit = self.cfg.get("interval_unit", "ms")
+        for label, val in UNIT_PRESETS.get(unit, UNIT_PRESETS["ms"]):
+            chip = Gtk.Button(label=label)
+            chip.add_css_class("md3-chip")
+            chip.set_hexpand(True)
+            chip.connect("clicked", lambda _b, v=val: self.interval_spin.set_value(v))
+            self.preset_chips_row.append(chip)
+
+    def _update_cps_badge(self):
+        val = self.interval_spin.get_value()
+        unit = self.cfg.get("interval_unit", "ms")
+        ms = interval_to_ms(val, unit)
+        if ms <= 0.0:
+            self.cps_badge.set_label("2000 CPS")
+        else:
+            cps = 1000.0 / ms
+            if cps >= 100:
+                self.cps_badge.set_label(f"{cps:.0f} CPS")
+            elif cps >= 1.0:
+                self.cps_badge.set_label(f"{cps:.1f} CPS")
+            else:
+                self.cps_badge.set_label(f"{60000.0 / ms:.1f} /мин")
+
+    def _update_visibility(self):
+        at = self.cfg.get("action_type", "mouse")
+        is_mouse = at == "mouse"
+        is_kbd = at == "keyboard"
+        is_macro = at == "macro"
+        km = self.cfg.get("kbd_mode", "tap")
+        is_kbd_hold = is_kbd and km == "hold"
+        is_kbd_text = is_kbd and km == "text"
+        cur_btn = self.cfg.get("button", "left")
+        is_middle = is_mouse and cur_btn in ("middle", "scroll-up", "scroll-down")
+        is_scroll = is_mouse and cur_btn in ("scroll-up", "scroll-down")
+
+        self.mouse_group.set_visible(is_mouse)
+        self.middle_action_tile.set_visible(is_middle)
+        self.mouse_type_wrap.set_visible(is_mouse and not is_scroll)
+        self.coords_row.set_visible(is_mouse and self.cfg.get("pos_mode") == "fixed")
+
+        self.kbd_group.set_visible(is_kbd)
+        self.kbd_key_wrap.set_visible(is_kbd and not is_kbd_text)
+        self.kbd_hold_sec_wrap.set_visible(is_kbd and km == "tap")
+        self.kbd_text_wrap.set_visible(is_kbd_text)
+
+        self.macro_group.set_visible(is_macro)
+
+        self.win_lock_group.set_visible(IS_HYPRLAND and (is_kbd or is_macro))
+        wl_mode = self.cfg.get("win_lock_mode", "auto")
+        self.win_lock_hint.set_visible(wl_mode == "auto")
+        self.win_picker_row.set_visible(wl_mode == "specific")
+        if IS_HYPRLAND and wl_mode == "specific" and not self._win_items:
+            self._refresh_window_list()
+
+        self.speed_group.set_visible(not is_kbd_hold)
+        self.jitter_wrap.set_visible(not is_macro and not is_kbd_text)
+
+        self.limit_buttons["clicks"].set_visible(not is_kbd_hold)
+        if is_kbd_hold and self.cfg["limit_mode"] == "clicks":
+            self.cfg["limit_mode"] = "infinite"
+            self.limit_buttons["infinite"].set_active(True)
+
+        lm = self.cfg["limit_mode"]
+        self.sec_row.set_visible(lm == "seconds")
+        self.cnt_row.set_visible((not is_kbd_hold) and lm == "clicks")
+
+        for g in self._m3e_groups:
+            g.sync_corners()
+
+    def _update_ui_state(self):
+        hk = key_label(self.cfg["hotkey_code"], self.cfg.get("hotkey_mod", 0))
+        self.status_bar.remove_css_class("armed")
+        self.status_bar.remove_css_class("active")
+        self.status_dot.remove_css_class("armed")
+        self.status_dot.remove_css_class("active")
+        self.action_btn.remove_css_class("stop")
+
+        if self.is_clicking:
+            self.status_bar.add_css_class("active")
+            self.status_dot.add_css_class("active")
+            at = self.cfg.get("action_type", "mouse")
+            if at == "macro":
+                self.status_title.set_label("Выполняет макрос")
+            elif at == "keyboard":
+                km = self.cfg.get("kbd_mode", "tap")
+                if km == "text":
+                    self.status_title.set_label("Отправляет текст")
+                else:
+                    tk = key_label(self.cfg.get("target_key_code", 57), self.cfg.get("target_key_mod", 0))
+                    self.status_title.set_label(f"{'Удерживает' if km == 'hold' else 'Нажимает'} {tk}")
+            else:
+                b = self.cfg.get("button", "left")
+                self.status_title.set_label("Прокручивает" if b.startswith("scroll") else "Кликает")
+            action_word = "Отпустите" if self.cfg["trigger_mode"] == "hold" else "Нажмите"
+            self.status_sub.set_label(f"{action_word} {hk} для паузы")
+            self.action_btn.set_label("Остановить")
+            self.action_btn.add_css_class("stop")
+        elif self.is_armed:
+            self.status_bar.add_css_class("armed")
+            self.status_dot.add_css_class("armed")
+            self.status_title.set_label(f"Готов — нажмите {hk}")
+            mode_hint = "удерживайте" if self.cfg["trigger_mode"] == "hold" else "нажмите"
+            self.status_sub.set_label(f"Перейдите в нужное окно и {mode_hint} {hk}")
+            self.action_btn.set_label("Отключить")
+            self.action_btn.add_css_class("stop")
+        else:
+            self.status_title.set_label("Остановлен")
+            self.status_sub.set_label(f"Клавиша активации: {hk}")
+            self.action_btn.set_label(f"Включить ({hk})")
+
+        if hasattr(self, "tray"):
+            self.tray.refresh()
+
+    # ---------------- CALLBACKS ----------------
+
+    def _sync_cfg_from_widgets(self):
+        self.cfg["interval_value"] = round(self.interval_spin.get_value(), 2)
+        self.cfg["jitter_ms"] = round(self.jitter_spin.get_value(), 1)
+        self.cfg["kbd_hold_sec"] = round(self.kbd_hold_spin.get_value(), 2)
+        self.cfg["spam_text"] = self.spam_entry.get_text()
+        self.cfg["duration_sec"] = round(self.sec_spin.get_value(), 1)
+        self.cfg["max_clicks"] = int(self.cnt_spin.get_value())
+        self.cfg["pos_x"] = int(self.x_spin.get_value())
+        self.cfg["pos_y"] = int(self.y_spin.get_value())
+        active = self.cfg.get("active_profile", "")
+        profs = self.cfg.get("profiles", {})
+        if active and active in profs:
+            profs[active] = {k: self.cfg[k] for k in PROFILE_KEYS if k in self.cfg}
+        save_config(self.cfg)
+
+    def _on_unit_changed(self, unit: str):
+        if self._suppress_signals:
+            return
+        self.cfg["interval_unit"] = unit
+        self._rebuild_preset_chips()
+        self._update_cps_badge()
+        self._on_setting_changed()
+
+    def _on_interval_changed(self, _spin):
+        if self._suppress_signals:
+            return
+        self._update_cps_badge()
+        self._on_setting_changed()
+
+    def _on_action_type_changed(self, key: str):
+        if self._suppress_signals:
+            return
+        self.cfg["action_type"] = key
+        self._update_visibility()
+        self._on_setting_changed()
+
+    def _on_kbd_mode_changed(self, key: str):
+        if self._suppress_signals:
+            return
+        self.cfg["kbd_mode"] = key
+        self._update_visibility()
+        self._on_setting_changed()
+
+    def _on_spam_enter_toggled(self, _sw, state: bool):
+        if self._suppress_signals:
+            return False
+        self.cfg["spam_enter"] = bool(state)
+        self._on_setting_changed()
+        return False
+
+    def _on_main_mouse_button_changed(self, key: str):
+        if self._suppress_signals:
+            return
+        if key == "middle":
+            # Keep previously selected middle action (middle / scroll-up / scroll-down)
+            active_mid = "middle"
+            for mk, mb in self.middle_mode_buttons.items():
+                if mb.get_active():
+                    active_mid = mk
+                    break
+            self.cfg["button"] = active_mid
+        else:
+            self.cfg["button"] = key
+        self._update_visibility()
+        self._on_setting_changed()
+
+    def _on_middle_mode_changed(self, key: str):
+        if self._suppress_signals:
+            return
+        self.cfg["button"] = key
+        self._update_visibility()
+        self._on_setting_changed()
+
+    def _on_click_type_changed(self, key: str):
+        if self._suppress_signals:
+            return
+        self.cfg["double_click"] = (key == "double")
+        self._on_setting_changed()
+
+    def _on_limit_mode_changed(self, key: str):
+        if self._suppress_signals:
+            return
+        self.cfg["limit_mode"] = key
+        self._update_visibility()
+        self._on_setting_changed()
+
+    def _on_pos_mode_changed(self, key: str):
+        if self._suppress_signals:
+            return
+        self.cfg["pos_mode"] = key
+        self._update_visibility()
+        self._on_setting_changed()
+
+    def _on_trigger_mode_changed(self, key: str):
+        if self._suppress_signals:
+            return
+        self.cfg["trigger_mode"] = key
+        self._on_setting_changed()
+
+    def _on_win_lock_mode_changed(self, key: str):
+        if self._suppress_signals:
+            return
+        self.cfg["win_lock_mode"] = key
+        if key == "specific":
+            self._refresh_window_list()
+        self._update_visibility()
+        self._on_setting_changed()
+
+    def _refresh_window_list(self):
+        self._win_items = get_hypr_windows()
+        labels = [lbl for _, lbl in self._win_items] if self._win_items else ["Нет других окон"]
+        prev_suppress = self._suppress_signals
+        self._suppress_signals = True
+        try:
+            self.win_dropdown.set_model(Gtk.StringList.new(labels))
+            cur_addr = self.cfg.get("win_lock_addr", "")
+            sel_idx = 0
+            for idx, (addr, _) in enumerate(self._win_items):
+                if addr == cur_addr:
+                    sel_idx = idx
+                    break
+            self.win_dropdown.set_selected(sel_idx)
+            if self._win_items:
+                self.cfg["win_lock_addr"] = self._win_items[sel_idx][0]
+        finally:
+            self._suppress_signals = prev_suppress
+
+    def _on_win_dropdown_changed(self, dropdown, _pspec):
+        if self._suppress_signals:
+            return
+        idx = dropdown.get_selected()
+        if 0 <= idx < len(self._win_items):
+            self.cfg["win_lock_addr"] = self._win_items[idx][0]
+            self._on_setting_changed()
+
+    def _on_reset_counter(self, _btn):
+        self.clicks_lbl.set_label("0")
+        self.timer_lbl.set_label("0.0 с")
+
+    def _on_setting_changed(self, *_args):
+        if self._suppress_signals:
+            return
+        self._sync_cfg_from_widgets()
+        self._update_ui_state()
+        if self.is_armed and not self.is_clicking:
+            if self._restart_timer_id is not None:
+                GLib.source_remove(self._restart_timer_id)
+            self._restart_timer_id = GLib.timeout_add(450, self._apply_settings_debounced)
+
+    def _apply_settings_debounced(self):
+        self._restart_timer_id = None
+        if self.is_armed and not self.is_clicking:
+            self._stop_backend(wait=False)
+            self._start_backend()
+        return False
+
+    # ---------------- TRAY CALLBACKS ----------------
+
+    def _get_tray_status_info(self) -> dict:
+        hk = key_label(self.cfg["hotkey_code"], self.cfg.get("hotkey_mod", 0))
+        summary = f"Активен ({hk})" if self.is_clicking else (f"Готов — нажмите {hk}" if self.is_armed else "Остановлен")
+        return {"armed": self.is_armed, "clicking": self.is_clicking, "summary": summary}
+
+    def _get_tray_profiles(self) -> list[tuple[str, bool]]:
+        active = self.cfg.get("active_profile", "")
+        return [(name, name == active) for name in self.cfg.get("profiles", {}).keys()]
+
+    def _set_quick_interval(self, value: float, unit: str):
+        self._suppress_signals = True
+        try:
+            self.cfg["interval_unit"] = unit
+            self.cfg["interval_value"] = value
+            if unit in self.unit_buttons:
+                self.unit_buttons[unit].set_active(True)
+            self.interval_spin.set_value(value)
+        finally:
+            self._suppress_signals = False
+        self._rebuild_preset_chips()
+        self._update_cps_badge()
+        self._on_setting_changed()
+
+    def _set_quick_action(self, action_type: str, sub: str):
+        self._suppress_signals = True
+        try:
+            self.cfg["action_type"] = action_type
+            self.action_type_buttons[action_type].set_active(True)
+            if action_type == "mouse":
+                self.cfg["button"] = sub
+                if sub in ("middle", "scroll-up", "scroll-down"):
+                    self.mouse_main_buttons["middle"].set_active(True)
+                    self.middle_mode_buttons[sub].set_active(True)
+                elif sub in self.mouse_main_buttons:
+                    self.mouse_main_buttons[sub].set_active(True)
+            elif action_type == "keyboard" and sub in self.kbd_mode_buttons:
+                self.cfg["kbd_mode"] = sub
+                self.kbd_mode_buttons[sub].set_active(True)
+        finally:
+            self._suppress_signals = False
+        self._update_visibility()
+        self._on_setting_changed()
+
+    def hide_to_tray(self):
+        self.set_visible(False)
+        self.tray.refresh()
+
+    def toggle_window_visibility(self):
+        if self.get_visible():
+            self.set_visible(False)
+        else:
+            self.present()
+        self.tray.refresh()
+
+    def quit_completely(self):
+        self._force_quit = True
+        self._cancel_capture()
+        self._stop_backend(wait=True)
+        self.tray.close()
+        self.app.quit()
+
+    # ---------------- EVDEV CAPTURE ----------------
+
+    def _cancel_capture(self):
+        if self.capture_stop:
+            self.capture_stop.set()
+            self.capture_stop = None
+
+    def _on_bind_target_key(self, _btn):
+        self._cancel_capture()
+        was_armed = self.is_armed
+        if was_armed:
+            self._stop_backend(wait=False)
+
+        self.target_key_btn.set_label("Нажмите...")
+        self.target_key_btn.add_css_class("capturing")
+        self.capture_stop = threading.Event()
+        ev = self.capture_stop
+
+        def worker():
+            time.sleep(0.15)
+            res = capture_evdev_key(ev, accept_lmb=False, keyboard_only=True)
+
+            def done():
+                self.target_key_btn.remove_css_class("capturing")
+                if res is not None:
+                    code, mod_mask = res
+                    self.cfg["target_key_code"] = code
+                    self.cfg["target_key_mod"] = mod_mask
+                    save_config(self.cfg)
+                self.target_key_btn.set_label(
+                    key_label(self.cfg.get("target_key_code", 57), self.cfg.get("target_key_mod", 0))
+                )
+                self._update_ui_state()
+                if was_armed:
+                    self._start_backend()
+
+            GLib.idle_add(done)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_bind_hotkey(self, _btn):
+        self._cancel_capture()
+        was_armed = self.is_armed
+        if was_armed:
+            self._stop_backend(wait=False)
+
+        self.hotkey_btn.set_label("Нажмите...")
+        self.hotkey_btn.add_css_class("capturing")
+        self.capture_stop = threading.Event()
+        ev = self.capture_stop
+
+        def worker():
+            time.sleep(0.15)
+            res = capture_evdev_key(ev, accept_lmb=False)
+
+            def done():
+                self.hotkey_btn.remove_css_class("capturing")
+                if res is not None:
+                    code, mod_mask = res
+                    self.cfg["hotkey_code"] = code
+                    self.cfg["hotkey_mod"] = mod_mask
+                    self._sync_cfg_from_widgets()
+                self.hotkey_btn.set_label(key_label(self.cfg["hotkey_code"], self.cfg.get("hotkey_mod", 0)))
+                self._update_ui_state()
+                if was_armed:
+                    self._start_backend()
+
+            GLib.idle_add(done)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _on_pick_point(self, _btn):
+        self._cancel_capture()
+        self.pick_btn.set_label("Кликните точку...")
+        self.pick_btn.add_css_class("capturing")
+        self.capture_stop = threading.Event()
+        ev = self.capture_stop
+
+        def worker():
+            time.sleep(0.25)
+            res = capture_evdev_key(ev, accept_lmb=True)
+            pos = get_cursor_pos() if res is not None else None
+
+            def done():
+                self.pick_btn.remove_css_class("capturing")
+                self.pick_btn.set_label("Указать")
+                if pos is not None:
+                    self._suppress_signals = True
+                    self.x_spin.set_value(pos[0])
+                    self.y_spin.set_value(pos[1])
+                    self._suppress_signals = False
+                    self._on_setting_changed()
+
+            GLib.idle_add(done)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    # ---------------- BACKEND CONTROL ----------------
+
+    def _write_script_file(self, lines: list[str]) -> str:
+        os.makedirs(CONFIG_DIR, exist_ok=True)
+        with open(MACRO_SCRIPT_PATH, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines) + "\n")
+        return MACRO_SCRIPT_PATH
+
+    def _build_cmd(self) -> list[str]:
+        self._sync_cfg_from_widgets()
+        at = self.cfg.get("action_type", "mouse")
+        km = self.cfg.get("kbd_mode", "tap")
+        is_kbd = at == "keyboard"
+        is_kbd_hold = is_kbd and km == "hold"
+        is_kbd_text = is_kbd and km == "text"
+        is_macro = at == "macro"
+        ms = interval_to_ms(self.cfg["interval_value"], self.cfg.get("interval_unit", "ms"))
+
+        cmd = [
+            find_fastclicker_bin(),
+            "--status-lines",
+            "--interval-ms", f"{ms:.3f}",
+            "--hotkey", str(self.cfg["hotkey_code"]),
+            "--mod", str(self.cfg.get("hotkey_mod", 0)),
+            "--mode", self.cfg["trigger_mode"],
+        ]
+
+        if is_kbd_text:
+            lines = text_to_script_lines(self.cfg.get("spam_text", ""), bool(self.cfg.get("spam_enter", True)))
+            if not lines:
+                lines = ["WAIT 100"]
+            cmd += ["--script", self._write_script_file(lines)]
+        elif is_macro:
+            lines = []
+            for st in self.cfg.get("macro_steps", []):
+                k = st.get("kind")
+                if k == "key":
+                    codes = mod_mask_to_codes(int(st.get("mod", 0))) + [int(st.get("code", 57))]
+                    combo = "+".join(str(c) for c in codes)
+                    hold_ms = max(10.0, float(st.get("sec", 0.05)) * 1000.0)
+                    lines.append(f"KEY {combo} {hold_ms:.1f}")
+                    lines.append("WAIT 15")
+                elif k == "text":
+                    lines.extend(text_to_script_lines(str(st.get("text", "")), bool(st.get("enter", True))))
+                elif k == "mouse":
+                    lines.append(f"MOUSE {st.get('button', 'left')} 20")
+                    lines.append("WAIT 15")
+                elif k == "wait":
+                    lines.append(f"WAIT {max(0.0, float(st.get('sec', 0.5)) * 1000.0):.1f}")
+            if not lines:
+                lines = ["WAIT 100"]
+            cmd += ["--script", self._write_script_file(lines)]
+        elif is_kbd:
+            cmd += ["--target-key", str(self.cfg.get("target_key_code", 57))]
+            if self.cfg.get("target_key_mod", 0):
+                cmd += ["--target-mod", str(self.cfg["target_key_mod"])]
+            if is_kbd_hold:
+                cmd.append("--hold-press")
+            elif float(self.cfg.get("kbd_hold_sec", 0.0)) > 0.0:
+                cmd += ["--hold-ms", f"{float(self.cfg['kbd_hold_sec']) * 1000.0:.1f}"]
+        else:
+            cmd += ["--button", self.cfg["button"]]
+            if self.cfg["double_click"] and not self.cfg["button"].startswith("scroll"):
+                cmd.append("--double")
+            if self.cfg["pos_mode"] == "fixed":
+                sw, sh = get_screen_size()
+                cmd += ["--screen", f"{sw},{sh}", "--pos", f"{self.cfg['pos_x']},{self.cfg['pos_y']}"]
+
+        if IS_HYPRLAND and (is_kbd or is_macro):
+            wl_mode = self.cfg.get("win_lock_mode", "auto")
+            if wl_mode == "auto":
+                cmd += ["--target-window", "auto"]
+            elif wl_mode == "specific" and self.cfg.get("win_lock_addr"):
+                cmd += ["--target-window", self.cfg["win_lock_addr"]]
+
+        if (not is_kbd_hold) and (not is_macro) and (not is_kbd_text) and self.cfg["jitter_ms"] > 0:
+            cmd += ["--jitter-ms", str(self.cfg["jitter_ms"])]
+        if self.cfg["limit_mode"] == "seconds":
+            cmd += ["--duration", str(self.cfg["duration_sec"])]
+        elif (not is_kbd_hold) and self.cfg["limit_mode"] == "clicks":
+            cmd += ["--count", str(self.cfg["max_clicks"])]
+        return cmd
+
+    def _start_backend(self):
+        if self.proc is not None:
+            return
+        cmd = self._build_cmd()
+        try:
+            self.proc = subprocess.Popen(
+                cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1
+            )
+        except Exception as e:
+            self.status_title.set_label("Ошибка запуска")
+            self.status_sub.set_label(str(e))
+            return
+
+        self.is_armed = True
+        self.is_clicking = False
+        self.clicks_lbl.set_label("0")
+        self.timer_lbl.set_label("0.0 с")
+        self._update_ui_state()
+
+        proc_ref = self.proc
+
+        def reader():
+            assert proc_ref.stdout is not None
+            for raw in proc_ref.stdout:
+                line = raw.strip()
+                if not line:
+                    continue
+                if line == "STATUS ACTIVE":
+                    GLib.idle_add(self._set_clicking_state, True)
+                elif line == "STATUS PAUSED":
+                    GLib.idle_add(self._set_clicking_state, False)
+                elif line.startswith("STATS "):
+                    parts = line.split()
+                    if len(parts) >= 3:
+                        GLib.idle_add(self._set_stats, parts[1], parts[2])
+            GLib.idle_add(self._on_backend_exited, proc_ref)
+
+        self.reader_thread = threading.Thread(target=reader, daemon=True)
+        self.reader_thread.start()
+
+    def _stop_backend(self, wait: bool = False):
+        if self._restart_timer_id is not None:
+            GLib.source_remove(self._restart_timer_id)
+            self._restart_timer_id = None
+        proc = self.proc
+        self.proc = None
+        self.is_armed = False
+        self.is_clicking = False
+        if proc is not None and proc.poll() is None:
+            def _reap(p: subprocess.Popen):
+                try:
+                    p.send_signal(signal.SIGINT)
+                    p.wait(timeout=1.0)
+                except Exception:
+                    try:
+                        p.kill()
+                        p.wait(timeout=0.5)
+                    except Exception:
+                        pass
+            if wait:
+                _reap(proc)
+            else:
+                threading.Thread(target=_reap, args=(proc,), daemon=True).start()
+        self._update_ui_state()
+
+    def _set_clicking_state(self, active: bool):
+        if self.proc is None:
+            return
+        if self.is_clicking != active:
+            if self.cfg.get("sound_on_toggle", False):
+                play_tone_async(980.0 if active else 560.0, 0.055)
+            if self.cfg.get("notify_on_toggle", False):
+                send_notification_async("VeloClick", "Запущен" if active else "Пауза")
+        self.is_clicking = active
+        self._update_ui_state()
+
+    def _set_stats(self, clicks_str: str, elapsed_str: str):
+        if self.proc is None:
+            return
+        self.clicks_lbl.set_label(clicks_str)
+        try:
+            self.timer_lbl.set_label(f"{float(elapsed_str):.1f} с")
+        except ValueError:
+            pass
+
+    def _on_backend_exited(self, proc_ref):
+        if self.proc is proc_ref:
+            self.proc = None
+            self.is_armed = False
+            self.is_clicking = False
+            self._update_ui_state()
+
+    def _on_toggle_arm(self, _btn):
+        if self.is_armed:
+            self._stop_backend(wait=False)
+        else:
+            self._start_backend()
+
+    def _on_close_request(self, _win):
+        if (not self._force_quit) and self.cfg.get("close_to_tray", True):
+            self.hide_to_tray()
+            return True
+        self._cancel_capture()
+        self._stop_backend(wait=True)
+        self.tray.close()
+        return False
+
+
+class FastClickerApp(Adw.Application):
+    def __init__(self):
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.FLAGS_NONE)
+        self.css_provider: Gtk.CssProvider | None = None
+
+    def do_startup(self):
+        Adw.Application.do_startup(self)
+        self.css_provider = Gtk.CssProvider()
+        Gtk.StyleContext.add_provider_for_display(
+            Gdk.Display.get_default(),
+            self.css_provider,
+            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+        )
+
+    def update_css(self, css_str: str):
+        if self.css_provider:
+            self.css_provider.load_from_string(css_str)
+
+    def do_activate(self):
+        win = self.props.active_window
+        if not win:
+            win = FastClickerWindow(self)
+        win.present()
+
+
+def main():
+    app = FastClickerApp()
+    sys.exit(app.run(sys.argv))
+
+
+if __name__ == "__main__":
+    main()

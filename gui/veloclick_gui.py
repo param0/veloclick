@@ -908,7 +908,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
 
         status_text_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         status_text_box.set_hexpand(True)
-        self.status_title = Gtk.Label(label="Остановлен", xalign=0)
+        self.status_title = Gtk.Label(label=tr("st_stopped"), xalign=0)
         self.status_title.add_css_class("md3-status-title")
         self.status_sub = Gtk.Label(label="", xalign=0)
         self.status_sub.add_css_class("md3-status-sub")
@@ -920,7 +920,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
         stats_box.set_valign(Gtk.Align.CENTER)
         self.clicks_lbl = Gtk.Label(label="0", xalign=1)
         self.clicks_lbl.add_css_class("md3-counter")
-        self.timer_lbl = Gtk.Label(label="0.0 с", xalign=1)
+        self.timer_lbl = Gtk.Label(label=f"0.0 {tr('sec_short')}", xalign=1)
         self.timer_lbl.add_css_class("md3-status-sub")
         self.timer_lbl.add_css_class("md3-mono")
         stats_box.append(self.clicks_lbl)
@@ -930,7 +930,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
         reset_btn = Gtk.Button(icon_name="view-refresh-symbolic")
         reset_btn.add_css_class("md3-icon-btn")
         reset_btn.set_valign(Gtk.Align.CENTER)
-        reset_btn.set_tooltip_text("Сбросить счётчик")
+        reset_btn.set_tooltip_text(tr("reset_counter_tip"))
         reset_btn.connect("clicked", self._on_reset_counter)
         self.status_bar.append(reset_btn)
         body.append(self.status_bar)
@@ -947,13 +947,13 @@ class FastClickerWindow(Adw.ApplicationWindow):
 
         add_prof_btn = Gtk.Button(icon_name="list-add-symbolic")
         add_prof_btn.add_css_class("md3-chip")
-        add_prof_btn.set_tooltip_text("Сохранить профиль")
+        add_prof_btn.set_tooltip_text(tr("save_profile_tip"))
         add_prof_btn.connect("clicked", self._on_save_profile_prompt)
         prof_row.append(add_prof_btn)
 
         self.del_prof_btn = Gtk.Button(icon_name="user-trash-symbolic")
         self.del_prof_btn.add_css_class("md3-chip")
-        self.del_prof_btn.set_tooltip_text("Удалить профиль")
+        self.del_prof_btn.set_tooltip_text(tr("del_profile_tip"))
         self.del_prof_btn.connect("clicked", self._on_delete_profile)
         prof_row.append(self.del_prof_btn)
         body.append(prof_row)
@@ -1515,11 +1515,18 @@ class FastClickerWindow(Adw.ApplicationWindow):
             self.macro_list_box.remove(child)
         steps = self.cfg.get("macro_steps", [])
         if not steps:
-            empty = Gtk.Label(label="Добавьте шаги ниже — они выполнятся по порядку", xalign=0)
+            empty = Gtk.Label(label=tr("macro_empty"), xalign=0)
             empty.add_css_class("md3-field-hint")
             self.macro_list_box.append(empty)
             return
 
+        m_labels = {
+            "left": tr("btn_left"),
+            "right": tr("btn_right"),
+            "middle": tr("btn_middle"),
+            "scroll-up": tr("scroll_up"),
+            "scroll-down": tr("scroll_down"),
+        }
         for idx, st in enumerate(steps):
             row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
             row.add_css_class("md3-step-row")
@@ -1528,17 +1535,17 @@ class FastClickerWindow(Adw.ApplicationWindow):
             if kind == "key":
                 kn = key_label(int(st.get("code", 57)), int(st.get("mod", 0)))
                 sec = float(st.get("sec", 0.05))
-                desc = f"{idx + 1}. Клавиша {kn}  ({sec:.2f} с)"
+                desc = tr("step_key", i=idx + 1, k=kn, s=sec)
             elif kind == "text":
                 t = st.get("text", "")
                 ent = " + Enter" if st.get("enter", True) else ""
-                desc = f"{idx + 1}. Текст «{t}»{ent}"
+                desc = tr("step_text", i=idx + 1, t=t, e=ent)
             elif kind == "mouse":
-                mb = MOUSE_LABELS.get(st.get("button", "left"), st.get("button", "left"))
-                desc = f"{idx + 1}. Мышь: {mb}"
+                mb = m_labels.get(st.get("button", "left"), st.get("button", "left"))
+                desc = tr("step_mouse", i=idx + 1, b=mb)
             else:
                 sec = float(st.get("sec", 0.5))
-                desc = f"{idx + 1}. Пауза {sec:.2f} с"
+                desc = tr("step_wait", i=idx + 1, s=sec)
 
             lbl = Gtk.Label(label=desc, xalign=0)
             lbl.add_css_class("md3-field-label")
@@ -1580,7 +1587,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
 
     def _on_pick_macro_key(self, _btn):
         self._cancel_capture()
-        self.macro_key_pick_btn.set_label("Нажмите...")
+        self.macro_key_pick_btn.set_label(tr("press_key"))
         self.capture_stop = threading.Event()
         ev = self.capture_stop
 
@@ -1864,7 +1871,10 @@ class FastClickerWindow(Adw.ApplicationWindow):
         while child := self.preset_chips_row.get_first_child():
             self.preset_chips_row.remove(child)
         unit = self.cfg.get("interval_unit", "ms")
-        for label, val in UNIT_PRESETS.get(unit, UNIT_PRESETS["ms"]):
+        u_lbl = tr("unit_ms") if unit == "ms" else (tr("unit_s") if unit == "s" else tr("unit_min"))
+        vals = [100.0, 20.0, 10.0, 2.0, 1.0, 0.0] if unit == "ms" else [0.5, 1.0, 2.0, 5.0, 10.0, 30.0]
+        for val in vals:
+            label = "MAX" if val == 0.0 else f"{int(val) if val == int(val) else val} {u_lbl}"
             chip = Gtk.Button(label=label)
             chip.add_css_class("md3-chip")
             chip.set_hexpand(True)
@@ -1884,7 +1894,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
             elif cps >= 1.0:
                 self.cps_badge.set_label(f"{cps:.1f} CPS")
             else:
-                self.cps_badge.set_label(f"{60000.0 / ms:.1f} /мин")
+                self.cps_badge.set_label(f"{60000.0 / ms:.1f} {tr('per_min')}")
 
     def _update_visibility(self):
         at = self.cfg.get("action_type", "mouse")
@@ -2090,7 +2100,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
 
     def _refresh_window_list(self):
         self._win_items = get_hypr_windows()
-        labels = [lbl for _, lbl in self._win_items] if self._win_items else ["Нет других окон"]
+        labels = [lbl for _, lbl in self._win_items] if self._win_items else [tr("wl_no_windows")]
         prev_suppress = self._suppress_signals
         self._suppress_signals = True
         try:
@@ -2117,7 +2127,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
 
     def _on_reset_counter(self, _btn):
         self.clicks_lbl.set_label("0")
-        self.timer_lbl.set_label("0.0 с")
+        self.timer_lbl.set_label(f"0.0 {tr('sec_short')}")
 
     def _on_setting_changed(self, *_args):
         if self._suppress_signals:
@@ -2142,7 +2152,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
 
     def _get_tray_status_info(self) -> dict:
         hk = key_label(self.cfg["hotkey_code"], self.cfg.get("hotkey_mod", 0))
-        summary = f"Активен ({hk})" if self.is_clicking else (f"Готов — нажмите {hk}" if self.is_armed else "Остановлен")
+        summary = tr("tray_status_active") if self.is_clicking else (tr("st_ready", hk=hk) if self.is_armed else tr("st_stopped"))
         return {"armed": self.is_armed, "clicking": self.is_clicking, "summary": summary}
 
     def _get_tray_profiles(self) -> list[tuple[str, bool]]:
@@ -2227,7 +2237,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
         if was_armed:
             self._stop_backend(wait=False)
 
-        self.target_key_btn.set_label("Нажмите...")
+        self.target_key_btn.set_label(tr("press_key"))
         self.target_key_btn.add_css_class("capturing")
         self.capture_stop = threading.Event()
         ev = self.capture_stop
@@ -2260,7 +2270,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
         if was_armed:
             self._stop_backend(wait=False)
 
-        self.hotkey_btn.set_label("Нажмите...")
+        self.hotkey_btn.set_label(tr("press_key"))
         self.hotkey_btn.add_css_class("capturing")
         self.capture_stop = threading.Event()
         ev = self.capture_stop
@@ -2287,7 +2297,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
 
     def _on_pick_point(self, _btn):
         self._cancel_capture()
-        self.pick_btn.set_label("Кликните точку...")
+        self.pick_btn.set_label(tr("picking_point"))
         self.pick_btn.add_css_class("capturing")
         self.capture_stop = threading.Event()
         ev = self.capture_stop
@@ -2299,7 +2309,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
 
             def done():
                 self.pick_btn.remove_css_class("capturing")
-                self.pick_btn.set_label("Указать")
+                self.pick_btn.set_label(tr("pick_point"))
                 if pos is not None:
                     self._suppress_signals = True
                     self.x_spin.set_value(pos[0])

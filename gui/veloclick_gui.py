@@ -709,20 +709,41 @@ class M3EGroup(Gtk.Box):
             lbl = Gtk.Label(label=title, xalign=0)
             lbl.add_css_class("md3-group-title")
             self.append(lbl)
-        self.tiles_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        self.tiles_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         self.append(self.tiles_box)
         self.tiles: list[Gtk.Box] = []
+        self._revealers: dict[Gtk.Box, Gtk.Revealer] = {}
 
-    def add_tile(self, orientation=Gtk.Orientation.VERTICAL, spacing: int = 6) -> Gtk.Box:
+    def add_tile(self, orientation=Gtk.Orientation.VERTICAL, spacing: int = 6, revealable: bool = False) -> Gtk.Box:
         tile = Gtk.Box(orientation=orientation, spacing=spacing)
         tile.add_css_class("m3e-item")
-        self.tiles_box.append(tile)
+        tile.set_margin_bottom(3)
+        if revealable:
+            rev = wrap_revealer(tile, revealed=True)
+            self.tiles_box.append(rev)
+            self._revealers[tile] = rev
+        else:
+            self.tiles_box.append(tile)
         self.tiles.append(tile)
         self.sync_corners()
         return tile
 
+    def set_tile_visible(self, tile: Gtk.Box, visible: bool):
+        rev = self._revealers.get(tile)
+        if rev is not None:
+            if rev.get_reveal_child() != visible:
+                rev.set_reveal_child(visible)
+        else:
+            tile.set_visible(visible)
+
+    def _is_tile_shown(self, tile: Gtk.Box) -> bool:
+        rev = self._revealers.get(tile)
+        if rev is not None:
+            return rev.get_reveal_child()
+        return tile.get_visible()
+
     def sync_corners(self):
-        visible = [t for t in self.tiles if t.get_visible()]
+        visible = [t for t in self.tiles if self._is_tile_shown(t)]
         n = len(visible)
         for t in self.tiles:
             want = None
@@ -1006,8 +1027,8 @@ class FastClickerWindow(Adw.ApplicationWindow):
         )
         t_mbtn.append(seg_mbtn)
 
-        # Shown ONLY when Middle mouse button is selected
-        self.middle_action_tile = self.mouse_group.add_tile(Gtk.Orientation.VERTICAL, spacing=6)
+        # Shown ONLY when Middle mouse button is selected (animated)
+        self.middle_action_tile = self.mouse_group.add_tile(Gtk.Orientation.VERTICAL, spacing=6, revealable=True)
         mid_lbl = Gtk.Label(label=tr("middle_action"), xalign=0)
         mid_lbl.add_css_class("md3-field-hint")
         self.middle_action_tile.append(mid_lbl)
@@ -1019,7 +1040,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
         )
         self.middle_action_tile.append(seg_mid)
 
-        self.mouse_type_wrap = self.mouse_group.add_tile(Gtk.Orientation.HORIZONTAL, spacing=12)
+        self.mouse_type_wrap = self.mouse_group.add_tile(Gtk.Orientation.HORIZONTAL, spacing=12, revealable=True)
         lbl_type = Gtk.Label(label=tr("click_type"), xalign=0)
         lbl_type.add_css_class("md3-field-label")
         lbl_type.set_hexpand(True)
@@ -1077,7 +1098,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
         )
         t_km.append(seg_kmode)
 
-        self.kbd_key_wrap = self.kbd_group.add_tile(Gtk.Orientation.HORIZONTAL, spacing=12)
+        self.kbd_key_wrap = self.kbd_group.add_tile(Gtk.Orientation.HORIZONTAL, spacing=12, revealable=True)
         lbl_tkey = Gtk.Label(label=tr("key_or_combo"), xalign=0)
         lbl_tkey.add_css_class("md3-field-label")
         lbl_tkey.set_hexpand(True)
@@ -1091,7 +1112,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
         self.target_key_btn.connect("clicked", self._on_bind_target_key)
         self.kbd_key_wrap.append(self.target_key_btn)
 
-        self.kbd_hold_sec_wrap = self.kbd_group.add_tile(Gtk.Orientation.HORIZONTAL, spacing=12)
+        self.kbd_hold_sec_wrap = self.kbd_group.add_tile(Gtk.Orientation.HORIZONTAL, spacing=12, revealable=True)
         hsec_lbl_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
         hsec_lbl_box.set_hexpand(True)
         l1 = Gtk.Label(label=tr("hold_sec_label"), xalign=0)
@@ -1110,7 +1131,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
         self.kbd_hold_spin.connect("value-changed", self._on_setting_changed)
         self.kbd_hold_sec_wrap.append(self.kbd_hold_spin)
 
-        self.kbd_text_wrap = self.kbd_group.add_tile(Gtk.Orientation.VERTICAL, spacing=8)
+        self.kbd_text_wrap = self.kbd_group.add_tile(Gtk.Orientation.VERTICAL, spacing=8, revealable=True)
         self.spam_entry = Gtk.Entry()
         self.spam_entry.add_css_class("md3-entry")
         self.spam_entry.set_placeholder_text(tr("spam_placeholder"))
@@ -1237,7 +1258,8 @@ class FastClickerWindow(Adw.ApplicationWindow):
         self.win_picker_row.append(refresh_win_btn)
         self.win_picker_rev = wrap_revealer(self.win_picker_row, revealed=False)
         t_wl.append(self.win_picker_rev)
-        body.append(self.win_lock_group)
+        self.win_lock_rev = wrap_revealer(self.win_lock_group, revealed=False)
+        body.append(self.win_lock_rev)
 
         # --- INTERVAL M3E GROUP ---
         self.speed_group = M3EGroup(tr("grp_interval"))
@@ -1273,7 +1295,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
         self.preset_chips_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         t_int.append(self.preset_chips_row)
 
-        self.jitter_wrap = self.speed_group.add_tile(Gtk.Orientation.HORIZONTAL, spacing=12)
+        self.jitter_wrap = self.speed_group.add_tile(Gtk.Orientation.HORIZONTAL, spacing=12, revealable=True)
         lbl_jit = Gtk.Label(label=tr("jitter_label"), xalign=0)
         lbl_jit.add_css_class("md3-field-label")
         lbl_jit.set_hexpand(True)
@@ -1286,7 +1308,8 @@ class FastClickerWindow(Adw.ApplicationWindow):
         self.jitter_spin.set_width_chars(6)
         self.jitter_spin.connect("value-changed", self._on_setting_changed)
         self.jitter_wrap.append(self.jitter_spin)
-        body.append(self.speed_group)
+        self.speed_rev = wrap_revealer(self.speed_group, revealed=True)
+        body.append(self.speed_rev)
 
         # --- DURATION & HOTKEY M3E GROUP ---
         dh_group = M3EGroup(tr("grp_dur_hk"))
@@ -1896,14 +1919,27 @@ class FastClickerWindow(Adw.ApplicationWindow):
                 self.cps_badge.set_label(f"{60000.0 / ms:.1f} {tr('per_min')}")
 
     def _animate_fade_in(self, widget: Gtk.Widget):
-        if getattr(self, "_tab_fade_anim", None) is not None:
-            self._tab_fade_anim.pause()
-        widget.set_opacity(0.15)
-        target = Adw.PropertyAnimationTarget.new(widget, "opacity")
-        anim = Adw.TimedAnimation.new(widget, 0.15, 1.0, 190, target)
-        anim.set_easing(Adw.Easing.EASE_OUT_CUBIC)
-        self._tab_fade_anim = anim
-        anim.play()
+        for attr in ("_tab_fade_anim", "_tab_lift_anim"):
+            old = getattr(self, attr, None)
+            if old is not None:
+                old.pause()
+
+        # Material 3 Expressive Fade-Through + Lift (10px upward glide + smooth opacity)
+        widget.set_opacity(0.0)
+        widget.set_margin_top(10)
+
+        fade_tgt = Adw.PropertyAnimationTarget.new(widget, "opacity")
+        fade_anim = Adw.TimedAnimation.new(widget, 0.0, 1.0, 210, fade_tgt)
+        fade_anim.set_easing(Adw.Easing.EASE_OUT_CUBIC)
+        self._tab_fade_anim = fade_anim
+        fade_anim.play()
+
+        spring = Adw.SpringParams.new(0.92, 1.0, 320.0)
+        lift_tgt = Adw.CallbackAnimationTarget.new(lambda v: widget.set_margin_top(max(0, int(round(v)))))
+        lift_anim = Adw.SpringAnimation.new(widget, 10.0, 0.0, spring, lift_tgt)
+        lift_anim.connect("done", lambda _a: widget.set_margin_top(0))
+        self._tab_lift_anim = lift_anim
+        lift_anim.play()
 
     def _update_visibility(self):
         at = self.cfg.get("action_type", "mouse")
@@ -1914,8 +1950,6 @@ class FastClickerWindow(Adw.ApplicationWindow):
         is_kbd_hold = is_kbd and km == "hold"
         is_kbd_text = is_kbd and km == "text"
         cur_btn = self.cfg.get("button", "left")
-        is_middle = is_mouse and cur_btn in ("middle", "scroll-up", "scroll-down")
-        is_scroll = is_mouse and cur_btn in ("scroll-up", "scroll-down")
 
         if self.mode_stack.get_visible_child_name() != at:
             self.mode_stack.set_visible_child_name(at)
@@ -1923,24 +1957,24 @@ class FastClickerWindow(Adw.ApplicationWindow):
             if child is not None:
                 self._animate_fade_in(child)
 
-        # Keep each tab's internal tiles independent of active tab so crossfade never collapses the outgoing tab
-        self.middle_action_tile.set_visible(cur_btn in ("middle", "scroll-up", "scroll-down"))
-        self.mouse_type_wrap.set_visible(cur_btn not in ("scroll-up", "scroll-down"))
+        # Every conditional tile animates smoothly via Gtk.Revealer
+        self.mouse_group.set_tile_visible(self.middle_action_tile, cur_btn in ("middle", "scroll-up", "scroll-down"))
+        self.mouse_group.set_tile_visible(self.mouse_type_wrap, cur_btn not in ("scroll-up", "scroll-down"))
         self.coords_rev.set_reveal_child(self.cfg.get("pos_mode") == "fixed")
 
-        self.kbd_key_wrap.set_visible(km != "text")
-        self.kbd_hold_sec_wrap.set_visible(km == "tap")
-        self.kbd_text_wrap.set_visible(km == "text")
+        self.kbd_group.set_tile_visible(self.kbd_key_wrap, km != "text")
+        self.kbd_group.set_tile_visible(self.kbd_hold_sec_wrap, km == "tap")
+        self.kbd_group.set_tile_visible(self.kbd_text_wrap, km == "text")
 
-        self.win_lock_group.set_visible(IS_HYPRLAND and (is_kbd or is_macro))
+        self.win_lock_rev.set_reveal_child(IS_HYPRLAND and (is_kbd or is_macro))
         wl_mode = self.cfg.get("win_lock_mode", "auto")
         self.win_lock_hint.set_visible(wl_mode == "auto")
         self.win_picker_rev.set_reveal_child(wl_mode == "specific")
         if IS_HYPRLAND and wl_mode == "specific" and not self._win_items:
             self._refresh_window_list()
 
-        self.speed_group.set_visible(not is_kbd_hold)
-        self.jitter_wrap.set_visible(not is_macro and not is_kbd_text)
+        self.speed_rev.set_reveal_child(not is_kbd_hold)
+        self.speed_group.set_tile_visible(self.jitter_wrap, not is_macro and not is_kbd_text)
 
         self.limit_buttons["clicks"].set_visible(not is_kbd_hold)
         if is_kbd_hold and self.cfg["limit_mode"] == "clicks":

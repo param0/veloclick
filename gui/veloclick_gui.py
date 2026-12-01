@@ -907,6 +907,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
         prof_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         prof_scroll = Gtk.ScrolledWindow()
         prof_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+        prof_scroll.set_propagate_natural_height(True)
         prof_scroll.set_hexpand(True)
         self.profiles_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         prof_scroll.set_child(self.profiles_box)
@@ -1109,22 +1110,25 @@ class FastClickerWindow(Adw.ApplicationWindow):
         t_mlist.append(self.macro_list_box)
 
         t_madd = self.macro_group.add_tile(Gtk.Orientation.VERTICAL, spacing=8)
-        add_k_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+
+        # Row 1: Key + hold sec + add button
+        add_k_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.macro_key_pick_btn = Gtk.Button(label=key_label(self._draft_macro_key, self._draft_macro_mod))
         self.macro_key_pick_btn.add_css_class("md3-chip")
         self.macro_key_pick_btn.add_css_class("md3-mono")
+        self.macro_key_pick_btn.set_size_request(76, -1)
         self.macro_key_pick_btn.connect("clicked", self._on_pick_macro_key)
         add_k_row.append(self.macro_key_pick_btn)
-        lbl_mh = Gtk.Label(label=tr("sec_colon"))
-        lbl_mh.add_css_class("md3-field-hint")
-        add_k_row.append(lbl_mh)
+
         self.macro_hold_spin = Gtk.SpinButton(
             adjustment=Gtk.Adjustment(value=0.05, lower=0.01, upper=300.0, step_increment=0.1, page_increment=1.0),
             climb_rate=1.0, digits=2,
         )
         self.macro_hold_spin.add_css_class("md3-spin")
         self.macro_hold_spin.set_width_chars(5)
+        self.macro_hold_spin.set_tooltip_text(tr("hold_sec_label"))
         add_k_row.append(self.macro_hold_spin)
+
         btn_add_k = Gtk.Button(label=tr("add_key"))
         btn_add_k.add_css_class("md3-tonal-btn")
         btn_add_k.set_hexpand(True)
@@ -1132,7 +1136,8 @@ class FastClickerWindow(Adw.ApplicationWindow):
         add_k_row.append(btn_add_k)
         t_madd.append(add_k_row)
 
-        add_t_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        # Row 2: Text + Enter
+        add_t_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.macro_text_entry = Gtk.Entry()
         self.macro_text_entry.add_css_class("md3-entry")
         self.macro_text_entry.set_placeholder_text(tr("macro_text_ph"))
@@ -1144,25 +1149,34 @@ class FastClickerWindow(Adw.ApplicationWindow):
         add_t_row.append(btn_add_t)
         t_madd.append(add_t_row)
 
+        # Row 3: Mouse actions (3 even pill chips)
         add_m_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        add_m_row.set_homogeneous(True)
         for lbl, mbtn in [(tr("add_lmb"), "left"), (tr("add_rmb"), "right"), (tr("add_scroll"), "scroll-down")]:
             b = Gtk.Button(label=lbl)
             b.add_css_class("md3-chip")
             b.connect("clicked", lambda _b, mb=mbtn: self._on_add_macro_mouse(mb))
             add_m_row.append(b)
+        t_madd.append(add_m_row)
+
+        # Row 4: Wait / Pause (clean separate row so nothing overflows)
+        add_w_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        lbl_w = Gtk.Label(label=tr("sec_colon"), xalign=0)
+        lbl_w.add_css_class("md3-field-hint")
+        add_w_row.append(lbl_w)
         self.macro_wait_spin = Gtk.SpinButton(
             adjustment=Gtk.Adjustment(value=0.5, lower=0.05, upper=300.0, step_increment=0.1, page_increment=1.0),
             climb_rate=1.0, digits=2,
         )
         self.macro_wait_spin.add_css_class("md3-spin")
-        self.macro_wait_spin.set_width_chars(5)
-        add_m_row.append(self.macro_wait_spin)
+        self.macro_wait_spin.set_width_chars(6)
+        add_w_row.append(self.macro_wait_spin)
         btn_add_w = Gtk.Button(label=tr("add_wait"))
-        btn_add_w.add_css_class("md3-chip")
+        btn_add_w.add_css_class("md3-tonal-btn")
         btn_add_w.set_hexpand(True)
         btn_add_w.connect("clicked", self._on_add_macro_wait)
-        add_m_row.append(btn_add_w)
-        t_madd.append(add_m_row)
+        add_w_row.append(btn_add_w)
+        t_madd.append(add_w_row)
         self.mode_stack.add_named(self.macro_group, "macro")
         self.mode_stack.set_visible_child_name(self.cfg.get("action_type", "mouse"))
 

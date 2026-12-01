@@ -985,10 +985,9 @@ class FastClickerWindow(Adw.ApplicationWindow):
         )
         body.append(tabs_box)
 
-        # Animated mode stack (Mouse / Keyboard / Macro)
+        # Mode stack (Mouse / Keyboard / Macro) — crisp switch under spring-animated tab pill
         self.mode_stack = Gtk.Stack()
-        self.mode_stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
-        self.mode_stack.set_transition_duration(180)
+        self.mode_stack.set_transition_type(Gtk.StackTransitionType.NONE)
         self.mode_stack.set_vhomogeneous(False)
         self.mode_stack.set_interpolate_size(False)
         body.append(self.mode_stack)

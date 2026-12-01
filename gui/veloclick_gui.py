@@ -960,6 +960,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
     def _build_main_page(self) -> Gtk.Widget:
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_overlay_scrolling(True)
 
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         body.set_margin_start(16)
@@ -1440,6 +1441,7 @@ class FastClickerWindow(Adw.ApplicationWindow):
     def _build_settings_page(self) -> Gtk.Widget:
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_overlay_scrolling(True)
 
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         body.set_margin_start(16)
@@ -2000,7 +2002,12 @@ class FastClickerWindow(Adw.ApplicationWindow):
         is_kbd_text = is_kbd and km == "text"
         cur_btn = self.cfg.get("button", "left")
 
-        if self.mode_stack.get_visible_child_name() != at:
+        tab_changed = self.mode_stack.get_visible_child_name() != at
+        if tab_changed:
+            # Avoid conflicting opposing height animations while switching top-level tabs
+            self.win_lock_rev.set_transition_duration(0)
+            self.speed_rev.set_transition_duration(0)
+            self.speed_group._revealers[self.jitter_wrap].set_transition_duration(0)
             self.mode_stack.set_visible_child_name(at)
             child = self.mode_stack.get_visible_child()
             if child is not None:
@@ -2024,6 +2031,11 @@ class FastClickerWindow(Adw.ApplicationWindow):
 
         self.speed_rev.set_reveal_child(not is_kbd_hold)
         self.speed_group.set_tile_visible(self.jitter_wrap, not is_macro and not is_kbd_text)
+
+        if tab_changed:
+            self.win_lock_rev.set_transition_duration(200)
+            self.speed_rev.set_transition_duration(200)
+            self.speed_group._revealers[self.jitter_wrap].set_transition_duration(200)
 
         self.limit_buttons["clicks"].set_visible(not is_kbd_hold)
         if is_kbd_hold and self.cfg["limit_mode"] == "clicks":
